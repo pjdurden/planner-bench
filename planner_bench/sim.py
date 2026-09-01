@@ -38,22 +38,32 @@ class Simulator:
         return s + wait
 
     def _achieved_itl(self, n_decode: int, rate: float, osl: float) -> float:
-        """Little's law inverted: the arrival rate implies a resident batch size."""
+        """Little's law inverted: the arrival rate implies a resident batch size.
+
+        concurrency = rate * time_in_system; time_in_system = osl * iter_time,
+        and iter_time is itself linear in batch, so the relation
+        new_batch = A * (1 + alpha * (batch - 1)), with
+        A = (rate / n_decode) * osl * decode_iter_s_at_batch1, is an affine
+        recurrence in batch. Its fixed point has a closed form:
+
+            b* = A * (1 - alpha) / (1 - B),   B = A * alpha,   valid when B < 1
+
+        When B >= 1 there is no positive fixed point: the arrival rate implies
+        a resident batch that keeps growing with itself, meaning the decode
+        pool cannot keep up. The resident batch then saturates at the engine's
+        concurrency limit, since the engine physically cannot hold more than
+        max_batch_size sequences at once; excess requests queue instead.
+        """
         if n_decode <= 0:
             return float(self.targets.itl_s * 1e6)
-        # concurrency = rate * time_in_system; time_in_system = osl * iter_time.
-        # Solve iteratively since iter_time depends on batch size.
-        batch = 1.0
-        for _ in range(50):
-            iter_time = self.engine.iter_time_s(int(round(batch)))
-            new_batch = (rate / n_decode) * osl * iter_time
-            if abs(new_batch - batch) < 1e-9:
-                batch = new_batch
-                break
-            batch = new_batch
-            if batch > self.engine.max_batch_size * 1000:
-                break   # diverging: the pool is far too small
-        batch_i = max(1, int(round(batch)))
+        alpha = self.engine.batch_slowdown_alpha
+        a = (rate / n_decode) * osl * self.engine.decode_iter_s_at_batch1
+        b_coeff = a * alpha
+        if b_coeff < 1.0:
+            batch = a * (1.0 - alpha) / (1.0 - b_coeff)
+        else:
+            batch = float(self.engine.max_batch_size)  # saturated: pool cannot keep up
+        batch_i = max(1, min(self.engine.max_batch_size, int(round(batch))))
         return self.engine.iter_time_s(batch_i)
 
     def run_interval(
