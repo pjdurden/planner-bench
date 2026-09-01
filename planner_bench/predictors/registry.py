@@ -8,6 +8,9 @@ from planner_bench.predictors.vendored_base import BasePredictor
 _BUILTIN: dict[str, str] = {
     "constant": "planner_bench.predictors.simple:ConstantPredictor",
     "oracle": "planner_bench.predictors.simple:OraclePredictor",
+    "arima": "planner_bench.predictors.classical:ARIMAPredictor",
+    "kalman": "planner_bench.predictors.classical:KalmanPredictor",
+    "prophet": "planner_bench.predictors.classical:ProphetPredictor",
 }
 
 
