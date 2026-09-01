@@ -3,6 +3,13 @@
 Every one of them falls back to the last observed value rather than raising. A
 predictor that throws mid-run would distort the benchmark for a reason that has
 nothing to do with forecast quality.
+
+Each predictor also counts how many times its fit raised and it had to fall
+back. A predictor that fails on every call (say from a library version skew)
+would otherwise degrade into last-value prediction silently, and since ARIMA is
+Dynamo's shipped default, a silently degraded ARIMA would make any later "we
+beat the baseline" claim an artifact of a broken baseline rather than a real
+result.
 """
 
 from __future__ import annotations
@@ -17,11 +24,40 @@ from planner_bench.predictors.vendored_base import BasePredictor
 logger = logging.getLogger(__name__)
 
 
-class ARIMAPredictor(BasePredictor):
+class _FallbackTrackingMixin:
+    """Counts and logs exception-driven fallbacks to the last observed value.
+
+    Only fallbacks caused by the underlying fit raising are counted here, not
+    the ordinary cold-start path (fewer than minimum_data_points samples),
+    which is expected and not a symptom of anything going wrong.
+    """
+
+    def _init_fallback_tracking(self) -> None:
+        self.fallback_count = 0
+        self._fallback_warned = False
+
+    def _record_fallback(self, exc: Exception) -> float:
+        self.fallback_count += 1
+        if not self._fallback_warned:
+            self._fallback_warned = True
+            logger.warning(
+                "%s: fit failed, falling back to last value (%s: %s)",
+                type(self).__name__, type(exc).__name__, exc,
+            )
+        else:
+            logger.debug(
+                "%s: fit failed, falling back to last value", type(self).__name__,
+                exc_info=True,
+            )
+        return self.get_last_value()
+
+
+class ARIMAPredictor(_FallbackTrackingMixin, BasePredictor):
     """Auto-ARIMA, the predictor Dynamo uses by default."""
 
     def __init__(self, minimum_data_points: int = 5) -> None:
         super().__init__(minimum_data_points=minimum_data_points)
+        self._init_fallback_tracking()
 
     def predict_next(self) -> float:
         if len(self.data_buffer) < self.minimum_data_points:
@@ -40,17 +76,17 @@ class ARIMAPredictor(BasePredictor):
                     seasonal=False, suppress_warnings=True, error_action="ignore",
                 )
                 value = float(model.predict(n_periods=1)[0])
-        except Exception:
-            logger.debug("arima fit failed, falling back to last value", exc_info=True)
-            return self.get_last_value()
+        except Exception as exc:
+            return self._record_fallback(exc)
         return _sanitise(value, self.get_last_value())
 
 
-class KalmanPredictor(BasePredictor):
+class KalmanPredictor(_FallbackTrackingMixin, BasePredictor):
     """Local linear trend Kalman filter: fast online forecasting with smoothing."""
 
     def __init__(self, minimum_data_points: int = 5) -> None:
         super().__init__(minimum_data_points=minimum_data_points)
+        self._init_fallback_tracking()
 
     def predict_next(self) -> float:
         if len(self.data_buffer) < self.minimum_data_points:
@@ -70,18 +106,18 @@ class KalmanPredictor(BasePredictor):
                 kf.update(np.array([[float(v)]]))
             kf.predict()
             value = float(kf.x[0, 0])
-        except Exception:
-            logger.debug("kalman failed, falling back to last value", exc_info=True)
-            return self.get_last_value()
+        except Exception as exc:
+            return self._record_fallback(exc)
         return _sanitise(value, self.get_last_value())
 
 
-class ProphetPredictor(BasePredictor):
+class ProphetPredictor(_FallbackTrackingMixin, BasePredictor):
     """Prophet over a synthetic daily index. Window matches Dynamo's default of 50."""
 
     def __init__(self, minimum_data_points: int = 5, window_size: int = 50) -> None:
         super().__init__(minimum_data_points=minimum_data_points)
         self.window_size = window_size
+        self._init_fallback_tracking()
 
     def predict_next(self) -> float:
         if len(self.data_buffer) < self.minimum_data_points:
@@ -104,9 +140,8 @@ class ProphetPredictor(BasePredictor):
                 model.fit(df)
                 future = model.make_future_dataframe(periods=1, freq="D")
                 value = float(model.predict(future)["yhat"].iloc[-1])
-        except Exception:
-            logger.debug("prophet failed, falling back to last value", exc_info=True)
-            return self.get_last_value()
+        except Exception as exc:
+            return self._record_fallback(exc)
         return _sanitise(value, self.get_last_value())
 
 

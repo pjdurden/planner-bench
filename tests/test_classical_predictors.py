@@ -53,3 +53,68 @@ def test_arima_constant_series_returns_the_exact_constant():
         p.add_data_point(5.0)
     assert p.predict_next() == 5.0
 
+
+@pytest.mark.parametrize("cls", CLASSES)
+def test_ramp_forecast_lands_near_the_true_next_value(cls):
+    # Values 1..39 are a clean linear ramp; the true next value is 40. "Does
+    # not crash" is not an adequate bar for the baselines the whole benchmark
+    # is measured against, so check the forecast is actually in the
+    # neighbourhood of the right answer, not just finite and non-negative.
+    p = cls()
+    for v in range(1, 40):
+        p.add_data_point(float(v))
+    out = p.predict_next()
+    assert out == pytest.approx(40.0, rel=0.3)
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+def test_fallback_count_is_zero_on_a_healthy_run(cls):
+    p = cls()
+    for v in range(1, 40):
+        p.add_data_point(float(v))
+    p.predict_next()
+    assert p.fallback_count == 0
+
+
+def test_arima_fallback_count_increments_when_fit_raises(monkeypatch):
+    import pmdarima
+
+    p = ARIMAPredictor()
+    for v in range(1, 40):
+        p.add_data_point(float(v))
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pmdarima, "auto_arima", boom)
+    result = p.predict_next()
+    assert p.fallback_count == 1
+    assert result == p.get_last_value()
+
+
+def test_kalman_fallback_count_increments_when_fit_raises(monkeypatch):
+    p = KalmanPredictor()
+    for v in range(1, 40):
+        p.add_data_point(float(v))
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("filterpy.kalman.KalmanFilter", boom)
+    result = p.predict_next()
+    assert p.fallback_count == 1
+    assert result == p.get_last_value()
+
+
+def test_prophet_fallback_count_increments_when_fit_raises(monkeypatch):
+    p = ProphetPredictor()
+    for v in range(1, 40):
+        p.add_data_point(float(v))
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("prophet.Prophet.fit", boom)
+    result = p.predict_next()
+    assert p.fallback_count == 1
+    assert result == p.get_last_value()
