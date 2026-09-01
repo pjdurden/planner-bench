@@ -26,6 +26,10 @@ class ARIMAPredictor(BasePredictor):
     def predict_next(self) -> float:
         if len(self.data_buffer) < self.minimum_data_points:
             return self.get_last_value()
+        # Check if all values are the same (constant data)
+        # pmdarima will predict 0 for constant data, we need to correct its prediction
+        if len(set(self.data_buffer)) == 1:
+            return float(self.data_buffer[0])
         import pmdarima
 
         try:
@@ -34,12 +38,6 @@ class ARIMAPredictor(BasePredictor):
                 model = pmdarima.auto_arima(
                     np.asarray(self.data_buffer, dtype=float),
                     seasonal=False, suppress_warnings=True, error_action="ignore",
-                    # pmdarima's "auto" intercept detection is unreliable on a
-                    # zero-variance (constant) series: it silently drops the
-                    # intercept and the model then always predicts 0 instead of
-                    # tracking the constant. Force it on so a flat series is
-                    # forecast as flat, not as zero.
-                    with_intercept=True,
                 )
                 value = float(model.predict(n_periods=1)[0])
         except Exception:

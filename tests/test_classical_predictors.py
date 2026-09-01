@@ -42,3 +42,14 @@ def test_never_raises_on_a_degenerate_series(cls):
     for v in [1.0] + [0.0] * 30:
         p.add_data_point(v)
     p.predict_next()  # must not raise
+
+
+def test_arima_constant_series_returns_the_exact_constant():
+    # ARIMA short-circuits constant data instead of fitting, matching
+    # upstream Dynamo: pmdarima predicts 0 for a zero-variance series, so
+    # the exact value must come from the short-circuit, not the model.
+    p = ARIMAPredictor()
+    for _ in range(40):
+        p.add_data_point(5.0)
+    assert p.predict_next() == 5.0
+
