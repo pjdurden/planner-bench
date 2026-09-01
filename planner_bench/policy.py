@@ -1,0 +1,55 @@
+"""Turn a forecast into prefill and decode worker counts.
+
+This is Dynamo's SLA planner decision, reimplemented against our analytic engine
+model: size each pool so that the predicted request rate fits inside the
+per-engine rate that still meets the TTFT and ITL targets.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+from planner_bench.engine import EngineProfile
+from planner_bench.types import Forecast, Provision
+
+
+@dataclass(frozen=True)
+class SlaTargets:
+    """Dynamo defaults: ttft_ms = 500.0, itl_ms = 50.0."""
+
+    ttft_s: float = 0.5
+    itl_s: float = 0.05
+
+
+@dataclass(frozen=True)
+class PointPolicy:
+    """Provision for the point forecast. This is current Dynamo behaviour.
+
+    ``headroom`` multiplies the forecast rate before sizing. Sweeping it is how
+    the scoring stage equalises SLO violation rate across predictors so that
+    GPU-hours can be compared fairly.
+    """
+
+    engine: EngineProfile
+    targets: SlaTargets
+    headroom: float = 1.0
+    min_workers: int = 1
+
+    def _size(self, rate: float, per_engine_rps: float, what: str) -> int:
+        if per_engine_rps <= 0:
+            raise ValueError(
+                f"engine cannot meet the {what} target at this sequence length"
+            )
+        return max(self.min_workers, math.ceil(rate / per_engine_rps))
+
+    def provision(self, forecast: Forecast) -> Provision:
+        rate = max(0.0, forecast.rate) * self.headroom
+        return Provision(
+            n_prefill=self._size(
+                rate, self.engine.prefill_rps(forecast.isl, self.targets.ttft_s), "TTFT"
+            ),
+            n_decode=self._size(
+                rate, self.engine.decode_rps(forecast.osl, self.targets.itl_s), "ITL"
+            ),
+        )
