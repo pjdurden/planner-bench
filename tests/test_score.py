@@ -53,3 +53,32 @@ def test_mae_rejects_mismatched_lengths():
 def test_summarise_rejects_empty_results():
     with pytest.raises(ValueError):
         summarise([], [], [])
+
+
+def test_intervals_over_is_none_without_required_workers():
+    m = summarise([_result(0)], [1.0], [1.0])
+    assert m.intervals_over is None
+
+
+def test_intervals_over_counts_more_than_double_the_requirement():
+    results = [_result(0, workers=5), _result(1, workers=2)]
+    m = summarise(results, [1.0, 1.0], [1.0, 1.0], required_workers=[2, 2])
+    assert m.intervals_over == 1
+
+
+def test_intervals_over_excludes_exactly_double_the_requirement():
+    # workers=4 means total_workers=8 (Provision(4, 4)), exactly double
+    # required_workers=4, so the strict ">" must not count it.
+    m = summarise([_result(0, workers=4)], [1.0], [1.0], required_workers=[4])
+    assert m.intervals_over == 0
+
+
+def test_intervals_over_rejects_mismatched_required_workers_length():
+    with pytest.raises(ValueError):
+        summarise([_result(0), _result(1)], [1.0, 1.0], [1.0, 1.0], required_workers=[2])
+
+
+def test_intervals_over_never_counts_a_violated_interval():
+    results = [_result(0, workers=10, violated=True)]
+    m = summarise(results, [1.0], [1.0], required_workers=[1])
+    assert m.intervals_over == 0

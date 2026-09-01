@@ -12,7 +12,8 @@ from dataclasses import asdict, dataclass
 from planner_bench.types import IntervalResult
 
 # An interval counts as over-provisioned when it met both SLAs with more than
-# this multiple of the workers actually needed to meet them.
+# this multiple of the workers the same policy would have chosen if it had
+# known that interval's actual load.
 _OVER_PROVISION_FACTOR = 2.0
 
 
@@ -21,7 +22,7 @@ class RunMetrics:
     gpu_hours: float
     slo_violation_rate: float
     intervals_under: int
-    intervals_over: int
+    intervals_over: int | None
     n_intervals: int
     total_requests: float
     forecast_mae: float
@@ -43,24 +44,27 @@ def summarise(
     results: list[IntervalResult],
     forecast_rates: list[float],
     actual_rates: list[float],
+    required_workers: list[int] | None = None,
 ) -> RunMetrics:
     if not results:
         raise ValueError("cannot summarise an empty run")
+
+    if required_workers is not None and len(required_workers) != len(results):
+        raise ValueError("required_workers and results must be the same length")
 
     gpu_seconds = sum(r.gpu_seconds for r in results)
     total_requests = sum(r.requests for r in results)
     violated_requests = sum(r.requests for r in results if r.violated)
 
-    met = [r for r in results if not r.violated]
-    median_workers = (
-        sorted(r.provision.total_workers for r in met)[len(met) // 2] if met else 0
-    )
-    intervals_over = sum(
-        1
-        for r in met
-        if median_workers > 0
-        and r.provision.total_workers > _OVER_PROVISION_FACTOR * median_workers
-    )
+    if required_workers is None:
+        intervals_over = None
+    else:
+        intervals_over = sum(
+            1
+            for r, needed in zip(results, required_workers)
+            if not r.violated
+            and r.provision.total_workers > _OVER_PROVISION_FACTOR * needed
+        )
 
     return RunMetrics(
         gpu_hours=gpu_seconds / 3600.0,
