@@ -1,5 +1,5 @@
 import pytest
-from planner_bench.predictors import get_predictor
+from planner_bench.predictors import BasePredictor, get_predictor
 from planner_bench.predictors.simple import ConstantPredictor, OraclePredictor
 
 CONTRACT_PREDICTORS = ["constant"]
@@ -7,7 +7,7 @@ CONTRACT_PREDICTORS = ["constant"]
 
 @pytest.mark.parametrize("name", CONTRACT_PREDICTORS)
 def test_registry_returns_a_class_for_each_name(name):
-    assert issubclass(get_predictor(name), object)
+    assert issubclass(get_predictor(name), BasePredictor)
 
 
 def test_unknown_predictor_name_raises():
@@ -68,6 +68,28 @@ def test_oracle_falls_back_to_last_value_past_the_end_of_the_future():
     p.add_data_point(10.0)
     p.add_data_point(20.0)            # consumed 2, there is no _future[2]
     assert p.predict_next() == 20.0
+
+
+def test_oracle_set_future_clears_stale_state_from_a_prior_run():
+    """A reused instance must behave identically to a freshly constructed one."""
+    reused = OraclePredictor()
+    reused.set_future([1.0, 2.0, 3.0])
+    reused.add_data_point(1.0)
+    reused.add_data_point(2.0)
+
+    fresh = OraclePredictor()
+
+    reused.set_future([10.0, 20.0, 30.0])
+    fresh.set_future([10.0, 20.0, 30.0])
+
+    assert reused.data_buffer == fresh.data_buffer
+    assert reused.get_last_value() == fresh.get_last_value()
+
+    for v in (10.0, 20.0, 30.0):
+        reused.add_data_point(v)
+        fresh.add_data_point(v)
+        assert reused.predict_next() == fresh.predict_next()
+        assert reused.data_buffer == fresh.data_buffer
 
 
 import base64

@@ -34,8 +34,13 @@ class OraclePredictor(BasePredictor):
         self._consumed = 0
 
     def set_future(self, values: list[float]) -> None:
+        # Restore full instance state, not just the oracle's own fields: a caller
+        # that reuses an instance across runs must get a clean predictor, or the
+        # inherited data_buffer and idle-skip state would leak from the prior run.
         self._future = list(values)
         self._consumed = 0
+        self.data_buffer = []
+        self._seen_nonzero_since_idle_reset = False
 
     def add_data_point(self, value: float) -> None:
         super().add_data_point(value)
