@@ -29,6 +29,16 @@ class EngineProfile:
     batch_slowdown_alpha: float
     max_batch_size: int
 
+    def __post_init__(self) -> None:
+        if self.prefill_tokens_per_s <= 0:
+            raise ValueError("prefill_tokens_per_s must be positive")
+        if self.decode_iter_s_at_batch1 <= 0:
+            raise ValueError("decode_iter_s_at_batch1 must be positive")
+        if self.batch_slowdown_alpha < 0:
+            raise ValueError("batch_slowdown_alpha must be non-negative")
+        if self.max_batch_size <= 0:
+            raise ValueError("max_batch_size must be positive")
+
     def prefill_service_time_s(self, isl: float) -> float:
         """Time to prefill one request of ``isl`` tokens on an idle engine."""
         return isl / self.prefill_tokens_per_s

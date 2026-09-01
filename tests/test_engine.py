@@ -53,3 +53,49 @@ def test_decode_rps_follows_littles_law():
 
 def test_decode_rps_falls_as_outputs_get_longer():
     assert PROFILE.decode_rps(400, 0.050) < PROFILE.decode_rps(200, 0.050)
+
+
+def test_prefill_rps_is_zero_when_isl_is_zero():
+    assert PROFILE.prefill_rps(isl=0, ttft_sla_s=1.0) == 0.0
+
+
+def test_prefill_rps_is_zero_when_isl_is_negative():
+    assert PROFILE.prefill_rps(isl=-100, ttft_sla_s=1.0) == 0.0
+
+
+def test_decode_rps_is_zero_when_osl_is_zero():
+    assert PROFILE.decode_rps(osl=0, itl_sla_s=0.050) == 0.0
+
+
+def test_decode_rps_is_zero_when_osl_is_negative():
+    assert PROFILE.decode_rps(osl=-50, itl_sla_s=0.050) == 0.0
+
+
+def test_decode_rps_is_zero_when_no_batch_meets_the_itl_target():
+    slow = EngineProfile(20000.0, 0.100, 0.02, max_batch_size=256)
+    assert slow.decode_rps(osl=200, itl_sla_s=0.050) == 0.0
+
+
+def test_engine_profile_rejects_non_positive_prefill_tokens_per_s():
+    with pytest.raises(ValueError):
+        EngineProfile(0.0, 0.010, 0.02, max_batch_size=256)
+
+
+def test_engine_profile_rejects_non_positive_decode_iter_s_at_batch1():
+    with pytest.raises(ValueError):
+        EngineProfile(20000.0, 0.0, 0.02, max_batch_size=256)
+
+
+def test_engine_profile_rejects_negative_batch_slowdown_alpha():
+    with pytest.raises(ValueError):
+        EngineProfile(20000.0, 0.010, -0.01, max_batch_size=256)
+
+
+def test_engine_profile_rejects_non_positive_max_batch_size():
+    with pytest.raises(ValueError):
+        EngineProfile(20000.0, 0.010, 0.02, max_batch_size=0)
+
+
+def test_engine_profile_accepts_zero_batch_slowdown_alpha():
+    profile = EngineProfile(20000.0, 0.010, 0.0, max_batch_size=256)
+    assert profile.batch_slowdown_alpha == 0.0
