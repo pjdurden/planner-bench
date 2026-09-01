@@ -1,0 +1,19 @@
+[project]
+name = "planner-bench"
+version = "0.1.0"
+description = "Benchmark LLM-serving autoscaling forecasters on GPU-hours and SLO violations, not forecast error."
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26", "pandas>=2.0"]
+
+[project.optional-dependencies]
+classical = ["pmdarima>=2.0", "filterpy>=1.4", "prophet>=1.1"]
+timesfm = ["timesfm[torch]>=3.0.0"]
+chronos = ["chronos-forecasting>=1.4"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+planner-bench = "planner_bench.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
