@@ -1,7 +1,9 @@
 """Loader for the BurstGPT trace (CC-BY-4.0, github.com/HPMLL/BurstGPT).
 
-Columns: Timestamp (seconds from the start of day 0), Session ID, Elapsed time,
-Model, Request tokens, Response tokens, Total tokens, Log Type.
+Columns: Timestamp (seconds from the start of day 0), Model, Request tokens,
+Response tokens, Total tokens, Log Type. Later release assets add two more
+columns, Session ID and Elapsed time; this loader does not use either one, so
+it works against both the six-column and eight-column releases.
 
 Request tokens is the input sequence length, Response tokens the output sequence
 length, and binned Timestamp counts give the request rate.
@@ -58,15 +60,21 @@ def load_burstgpt(
     osl_mean = df.groupby("_bin")["Response tokens"].mean()
 
     rate, isl, osl = [], [], []
-    last_isl, last_osl = float(isl_mean.iloc[0]), float(osl_mean.iloc[0])
+    # Seed at 0.0, not the first bin that happens to have data: a groupby mean
+    # only exists for bins with requests, so seeding from it would backfill
+    # any empty bins before the first real request with a later bin's mean,
+    # leaking a future value into what is supposed to be past-only history.
+    last_isl, last_osl = 0.0, 0.0
     for b in range(n_bins):
         n = int(counts.get(b, 0))
         rate.append(n / interval_s)
         if n > 0:
             last_isl = float(isl_mean[b])
             last_osl = float(osl_mean[b])
-        # An empty interval has no mean sequence length. Carrying the previous
-        # value forward keeps the policy from sizing against a zero.
+        # An empty interval has no mean sequence length. Before any request
+        # has arrived, that is honestly 0.0. Once a populated bin has been
+        # seen, an empty interval carries its sequence lengths forward
+        # instead, keeping the policy from sizing against a zero mid-trace.
         isl.append(last_isl)
         osl.append(last_osl)
 

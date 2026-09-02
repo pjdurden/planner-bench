@@ -36,8 +36,13 @@ class PointPolicy:
     headroom: float = 1.0
     min_workers: int = 1
 
-    def _size(self, rate: float, per_engine_rps: float, what: str) -> int:
+    def _size(self, rate: float, per_engine_rps: float, what: str, seq_len: float) -> int:
         if per_engine_rps <= 0:
+            if seq_len <= 0:
+                # No work of this kind in the interval (an empty bin's carried
+                # zero, for example), not an unmeetable SLA. Provision the
+                # floor rather than treating absence of work as infeasible.
+                return self.min_workers
             raise ValueError(
                 f"engine cannot meet the {what} target at this sequence length"
             )
@@ -47,9 +52,11 @@ class PointPolicy:
         rate = max(0.0, forecast.rate) * self.headroom
         return Provision(
             n_prefill=self._size(
-                rate, self.engine.prefill_rps(forecast.isl, self.targets.ttft_s), "TTFT"
+                rate, self.engine.prefill_rps(forecast.isl, self.targets.ttft_s), "TTFT",
+                forecast.isl,
             ),
             n_decode=self._size(
-                rate, self.engine.decode_rps(forecast.osl, self.targets.itl_s), "ITL"
+                rate, self.engine.decode_rps(forecast.osl, self.targets.itl_s), "ITL",
+                forecast.osl,
             ),
         )

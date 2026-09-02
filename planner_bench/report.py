@@ -31,12 +31,13 @@ _TARGET_MATCH_TOLERANCE = 1e-9
 def _bounded(series: IntervalSeries, max_intervals: int) -> IntervalSeries:
     """Cap a series to its first ``max_intervals`` intervals.
 
-    A later task moves the truncation into the trace loader itself, so a full
-    BurstGPT csv is never read past what will be scored. Applying the bound
-    here as well means the scoreboard's reported window is always accurate
-    regardless of where a series came from, and it already has real effect on
-    a large trace even before that loader-level change lands. It has no
-    effect on the synthetic trace used in tests, which is only 40 intervals.
+    Truncation lives here deliberately, not in the trace loader. A loader's
+    job is to represent a trace faithfully, however long it is; deciding how
+    much of it gets scored is a reporting-layer decision, and keeping it here
+    is what lets the scoreboard report the evaluated window against the
+    trace's true length rather than silently redefining that length. It has
+    no effect on the synthetic trace used in tests, which is only 40
+    intervals.
     """
     if len(series) <= max_intervals:
         return series

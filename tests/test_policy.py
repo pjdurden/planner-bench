@@ -37,6 +37,28 @@ def test_infeasible_isl_raises_rather_than_silently_underprovisioning():
         pol.provision(Forecast(rate=1.0, isl=40000.0, osl=200.0))
 
 
+def test_zero_isl_provisions_the_floor_instead_of_raising():
+    """A carried-forward zero (an empty trace interval) means no prefill work
+    at all, not an unmeetable TTFT target. It must provision the floor."""
+    pol = PointPolicy(ENGINE, TARGETS, min_workers=1)
+    p = pol.provision(Forecast(rate=0.0, isl=0.0, osl=200.0))
+    assert p.n_prefill == 1
+
+
+def test_zero_osl_provisions_the_floor_instead_of_raising():
+    pol = PointPolicy(ENGINE, TARGETS, min_workers=1)
+    p = pol.provision(Forecast(rate=0.0, isl=2000.0, osl=0.0))
+    assert p.n_decode == 1
+
+
+def test_large_isl_still_raises_even_though_zero_isl_no_longer_does():
+    """A positive but too-large sequence length is a genuinely unmeetable SLA,
+    distinct from the zero-isl case above, and must still raise."""
+    pol = PointPolicy(ENGINE, TARGETS)
+    with pytest.raises(ValueError, match="cannot meet"):
+        pol.provision(Forecast(rate=1.0, isl=40000.0, osl=200.0))
+
+
 def test_longer_outputs_need_more_decode_workers():
     pol = PointPolicy(ENGINE, TARGETS)
     short = pol.provision(Forecast(rate=10.0, isl=2000.0, osl=200.0))

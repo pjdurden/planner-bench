@@ -1,7 +1,7 @@
-Timestamp,Session ID,Elapsed time,Model,Request tokens,Response tokens,Total tokens,Log Type
-10,s1,1.0,ChatGPT,100,50,150,Conversation log
-20,s1,1.0,ChatGPT,300,150,450,Conversation log
-30,s2,1.0,GPT-4,200,100,300,API log
-200,s3,1.0,ChatGPT,400,200,600,API log
-600,s4,1.0,ChatGPT,100,100,200,Conversation log
-700,s5,1.0,GPT-4,500,300,800,API log
+Timestamp,Model,Request tokens,Response tokens,Total tokens,Log Type
+10,ChatGPT,100,50,150,Conversation log
+20,ChatGPT,300,150,450,Conversation log
+30,GPT-4,200,100,300,API log
+200,ChatGPT,400,200,600,API log
+600,ChatGPT,100,100,200,Conversation log
+700,GPT-4,500,300,800,API log
