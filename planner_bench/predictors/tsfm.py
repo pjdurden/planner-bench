@@ -8,6 +8,19 @@ answer.
 The model is a module-level singleton. A headroom sweep instantiates predictors
 many times over, and loading over a gigabyte of weights per instance would make
 the benchmark unusable.
+
+A missing optional extra (timesfm3, chronos, torch) is a configuration error,
+not a forecasting failure, and is deliberately NOT routed through the ordinary
+fallback-to-last-value path: raising ImportError from the lazy import inside
+_forecaster()/_pipeline() is caught here and re-raised as a message naming the
+pip extra to install, before the generic except-Exception fallback handler
+ever sees it. Left unguarded, a missing extra would silently degrade an entire
+run to last-value prediction while producing a result that looks legitimate,
+which is exactly the degraded-baseline failure mode
+_FallbackTrackingMixin exists to catch for the classical predictors -- this is
+the same failure mode arriving through a different door (an absent library
+rather than a fit that raised), so it gets the same "never silently
+downgrade" treatment, just ahead of the fallback path instead of through it.
 """
 
 from __future__ import annotations
@@ -22,8 +35,18 @@ from planner_bench.predictors.vendored_base import BasePredictor
 logger = logging.getLogger(__name__)
 
 _FORECASTER = None
-_CHRONOS = None
+# Keyed by model_name so two ChronosPredictor instances with different model
+# names don't silently share the wrong pipeline.
+_CHRONOS: dict[str, object] = {}
 _QUANTILE_LEVELS = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+
+
+def _missing_extra(name: str, extra: str) -> ModuleNotFoundError:
+    """Mirror registry.get_predictor's message shape for a missing extra."""
+    return ModuleNotFoundError(
+        f"predictor {name!r} requires the {extra!r} extra: "
+        f"pip install 'planner-bench[{extra}]'"
+    )
 
 
 def _forecaster():
@@ -55,6 +78,11 @@ class TimesFMPredictor(_FallbackTrackingMixin, BasePredictor):
                 context=ctx.reshape(1, -1), horizon=1,
                 return_quantiles=True, make_positive=True,
             )
+        except ImportError as exc:
+            # A missing timesfm3 install must never be recorded as a
+            # fallback: it is not a forecast that failed, it is a run that
+            # was never able to forecast at all.
+            raise _missing_extra("timesfm", "timesfm") from exc
         except Exception as exc:
             self._record_fallback(exc)
             return None
@@ -94,26 +122,30 @@ class ChronosPredictor(_FallbackTrackingMixin, BasePredictor):
         self._init_fallback_tracking()
 
     def _pipeline(self):
-        global _CHRONOS
-        if _CHRONOS is None:
+        if self.model_name not in _CHRONOS:
             import torch
             from chronos import BaseChronosPipeline
 
-            _CHRONOS = BaseChronosPipeline.from_pretrained(
+            _CHRONOS[self.model_name] = BaseChronosPipeline.from_pretrained(
                 self.model_name, device_map="cpu", torch_dtype=torch.float32
             )
-        return _CHRONOS
+        return _CHRONOS[self.model_name]
 
     def _quantiles(self) -> dict[float, float] | None:
         if len(self.data_buffer) < self.minimum_data_points:
             return None
-        import torch
-
-        ctx = torch.tensor(self.data_buffer[-self.context:], dtype=torch.float32)
         try:
+            import torch
+
+            ctx = torch.tensor(self.data_buffer[-self.context:], dtype=torch.float32)
             q, _ = self._pipeline().predict_quantiles(
                 ctx, prediction_length=1, quantile_levels=_QUANTILE_LEVELS
             )
+        except ImportError as exc:
+            # Covers both a missing chronos-forecasting install and a missing
+            # torch install: either way, this is a configuration error, not a
+            # forecasting failure, and must never be recorded as a fallback.
+            raise _missing_extra("chronos", "chronos") from exc
         except Exception as exc:
             self._record_fallback(exc)
             return None
@@ -124,7 +156,8 @@ class ChronosPredictor(_FallbackTrackingMixin, BasePredictor):
         q = self._quantiles()
         if q is None:
             return self.get_last_value()
-        return max(0.0, q[0.5])
+        value = q[0.5]
+        return max(0.0, value) if np.isfinite(value) else self.get_last_value()
 
     def predict_quantiles(self, levels: list[float]) -> dict[float, float]:
         q = self._quantiles()

@@ -18,26 +18,36 @@ def test_unknown_predictor_name_raises():
         get_predictor("does-not-exist")
 
 
-def test_missing_extra_raises_a_clear_error_naming_it(monkeypatch):
-    """A predictor registered behind an optional extra (timesfm, chronos, ...)
-    must not leak a raw ModuleNotFoundError for the vendored library name
-    (e.g. 'timesfm3') when that extra is not installed. It must say which
-    extra to install instead. Simulated via monkeypatch rather than an actual
-    uninstalled package, since this venv has both extras installed.
+def test_missing_extra_is_named_when_a_registered_module_fails_to_import(monkeypatch):
+    """Registry-level defense for get_predictor's own import_module call.
+
+    This does NOT correspond to timesfm/chronos in practice: tsfm.py loads
+    timesfm3/chronos lazily inside the model call, not at module import
+    time, so import_module("planner_bench.predictors.tsfm") always succeeds
+    regardless of whether those extras are installed (see
+    test_registry_returns_a_class_for_each_name, which resolves both names
+    unconditionally). An earlier version of this test simulated failure by
+    patching import_module for exactly that module path, which passed but
+    asserted something that cannot happen -- get_predictor never fails for
+    timesfm/chronos, so a test built on that premise gave false confidence
+    about a path those predictors don't actually take. The real failure path
+    for a missing timesfm3/chronos/torch install is covered directly in
+    tests/test_tsfm_predictors.py and tests/test_chronos_predictor.py
+    (predict_next raising with a clear message, not registry resolution).
+
+    What this test covers instead: get_predictor's ModuleNotFoundError
+    wrapping is still correct, generic, defensive code for any predictor
+    module that DOES import its extra eagerly (a plausible design for a
+    predictor added later), exercised here via a synthetic registry entry
+    rather than a real one.
     """
-    import importlib
+    from planner_bench.predictors import registry
 
-    real_import_module = importlib.import_module
-
-    def fake_import_module(name, *args, **kwargs):
-        if name == "planner_bench.predictors.tsfm":
-            raise ModuleNotFoundError("No module named 'timesfm3'")
-        return real_import_module(name, *args, **kwargs)
-
-    monkeypatch.setattr(importlib, "import_module", fake_import_module)
+    monkeypatch.setitem(registry._BUILTIN, "fake-eager-predictor", "totally.fake.module:Nope")
+    monkeypatch.setitem(registry._EXTRA_FOR, "fake-eager-predictor", "timesfm")
 
     with pytest.raises(ModuleNotFoundError) as excinfo:
-        get_predictor("timesfm")
+        get_predictor("fake-eager-predictor")
 
     message = str(excinfo.value)
     assert "pip install" in message
