@@ -1,23 +1,24 @@
 """Name to predictor class, imported lazily so that a missing optional extra
 is only ever hit when that predictor is actually requested.
 
-``get_predictor`` itself produces a clear, extra-naming error for a missing
-extra only for predictors listed in ``_EXTRA_FOR`` whose *module* fails to
-import (a bare ``ModuleNotFoundError`` from ``importlib.import_module``).
-That covers the classical predictors (``arima``, ``kalman``, ``prophet``),
-whose libraries are imported lazily inside ``predict_next`` rather than at
-module import time, so importing their module never raises on a missing
-extra in the first place -- the clear error surfaces the first time the
-predictor is actually used and its library import fails.
+``get_predictor`` resolves each predictor's module the first time it is
+requested. If that import raises ``ModuleNotFoundError``, this module checks
+``_EXTRA_FOR`` and, for a name listed there, re-raises with a message naming
+the pip extra to install instead of the raw missing-library error.
 
-``timesfm`` and ``chronos`` (``planner_bench.predictors.tsfm``) do not go
-through this path for their own missing extras: ``tsfm.py`` imports
-``timesfm3``/``chronos-forecasting`` lazily inside the model-loading
-functions, and translates a missing extra into the same "pip install
-'planner-bench[extra]'" message itself, independently of this registry (see
-``tsfm.py``'s module docstring). ``get_predictor("timesfm")`` therefore
-succeeds and returns the class even with no extra installed; the error, when
-it comes, comes from calling the predictor, not from resolving its name.
+In practice this branch is unreachable for every predictor currently
+registered: none of them imports its heavy dependency at module scope, so
+``importlib.import_module`` never fails on a missing library in the first
+place, regardless of whether the name is in ``_EXTRA_FOR``.
+
+For ``timesfm`` and ``chronos``, the clear extra-naming error instead comes
+from ``planner_bench.predictors.tsfm`` at the point of the model call, not
+from this registry (see ``tsfm.py``'s module docstring).
+
+For the classical predictors (``arima``, ``kalman``, ``prophet``), a missing
+dependency surfaces as a plain ``ModuleNotFoundError`` naming the library,
+not the extra -- their lazy imports inside ``predict_next`` sit outside the
+try/except block that catches fit failures.
 """
 
 from __future__ import annotations

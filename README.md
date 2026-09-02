@@ -143,10 +143,13 @@ point policy by design, which is the fair comparison here rather than an exclusi
 | `chronos` | 264.05 | 0.27% | 179.25 | 0.99% |
 
 **H2 does not hold cleanly.** Quantile provisioning helped `chronos` (roughly 30%
-cheaper) and hurt `timesfm` (roughly 25% dearer); both figures are two rows apart on the
-same coarse headroom grid discussed above, so read them as "helped substantially" and
-"hurt substantially," not as precise multipliers. One predictor helped and one hurt is
-not evidence for the interface change the hypothesis proposes.
+cheaper) and hurt `timesfm` (roughly 25% dearer). The `chronos` pair sits two rows
+apart on the same coarse headroom grid discussed above, so read that figure as "helped
+substantially," not as a precise multiplier. The `timesfm` pair landed on the same
+headroom row in both runs (3.00 in both), so its gap isn't a grid-resolution artifact;
+the residual uncertainty there is only that both rows are upper bounds of their own true
+minima. One predictor helped and one hurt is not evidence for the interface change the
+hypothesis proposes.
 
 ### H3: multivariate versus univariate forecasting
 
