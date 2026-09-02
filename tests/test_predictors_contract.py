@@ -2,7 +2,10 @@ import pytest
 from planner_bench.predictors import BasePredictor, get_predictor
 from planner_bench.predictors.simple import ConstantPredictor, OraclePredictor
 
-CONTRACT_PREDICTORS = ["constant"]
+CONTRACT_PREDICTORS = ["constant", "timesfm", "chronos"]
+# Resolving a name to its class never needs the timesfm/chronos extras to be
+# installed: tsfm.py only imports timesfm3/chronos lazily, inside the model
+# call, not at module import time. So this check is safe unconditionally.
 
 
 @pytest.mark.parametrize("name", CONTRACT_PREDICTORS)
@@ -13,6 +16,43 @@ def test_registry_returns_a_class_for_each_name(name):
 def test_unknown_predictor_name_raises():
     with pytest.raises(KeyError):
         get_predictor("does-not-exist")
+
+
+def test_missing_extra_raises_a_clear_error_naming_it(monkeypatch):
+    """A predictor registered behind an optional extra (timesfm, chronos, ...)
+    must not leak a raw ModuleNotFoundError for the vendored library name
+    (e.g. 'timesfm3') when that extra is not installed. It must say which
+    extra to install instead. Simulated via monkeypatch rather than an actual
+    uninstalled package, since this venv has both extras installed.
+    """
+    import importlib
+
+    real_import_module = importlib.import_module
+
+    def fake_import_module(name, *args, **kwargs):
+        if name == "planner_bench.predictors.tsfm":
+            raise ModuleNotFoundError("No module named 'timesfm3'")
+        return real_import_module(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import_module)
+
+    with pytest.raises(ModuleNotFoundError) as excinfo:
+        get_predictor("timesfm")
+
+    message = str(excinfo.value)
+    assert "pip install" in message
+    assert "planner-bench[timesfm]" in message
+
+
+def test_predictor_without_a_declared_extra_still_propagates_import_errors(monkeypatch):
+    """A module import failure unrelated to a known optional extra must not be
+    swallowed silently; it should still surface as an error."""
+    from planner_bench.predictors import registry
+
+    monkeypatch.setitem(registry._BUILTIN, "broken", "totally.fake.module:Nope")
+
+    with pytest.raises(ModuleNotFoundError):
+        get_predictor("broken")
 
 
 def test_nan_is_coerced_to_zero():
