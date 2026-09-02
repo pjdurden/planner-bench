@@ -91,6 +91,22 @@ def test_engine_profile_rejects_negative_batch_slowdown_alpha():
         EngineProfile(20000.0, 0.010, -0.01, max_batch_size=256)
 
 
+def test_engine_profile_rejects_batch_slowdown_alpha_of_one_or_more():
+    # The simulator's closed-form decode solve, b* = A*(1-alpha)/(1-B), requires
+    # alpha < 1. At alpha >= 1 the numerator can go negative while B = A*alpha
+    # stays below 1, so the fixed point comes out negative and would silently
+    # clamp to a batch of 1 instead of correctly saturating at max_batch_size.
+    with pytest.raises(ValueError):
+        EngineProfile(20000.0, 0.010, 1.0, max_batch_size=256)
+    with pytest.raises(ValueError):
+        EngineProfile(20000.0, 0.010, 1.5, max_batch_size=256)
+
+
+def test_engine_profile_accepts_batch_slowdown_alpha_just_below_one():
+    profile = EngineProfile(20000.0, 0.010, 0.999, max_batch_size=256)
+    assert profile.batch_slowdown_alpha == 0.999
+
+
 def test_engine_profile_rejects_non_positive_max_batch_size():
     with pytest.raises(ValueError):
         EngineProfile(20000.0, 0.010, 0.02, max_batch_size=0)

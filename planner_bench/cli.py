@@ -12,8 +12,14 @@ from planner_bench.predictors import available
 from planner_bench.report import DEFAULT_MAX_INTERVALS, build_scoreboard, render_markdown
 from planner_bench.traces.synthetic import step_burst
 
-# Placeholder engine numbers. Replaced with calibrated values in Task 12; the
-# README states the source. Only relative comparisons are meaningful either way.
+# Placeholder engine numbers, not calibrated against a public source. Task 14
+# searched for a single citable source giving prefill throughput, decode
+# iteration time at batch 1 and a batch slowdown coefficient for one model on
+# one GPU (vLLM's performance posts and Dynamo's own profiler outputs were the
+# two candidates) and did not find one that exposes all three as extractable
+# numbers rather than image-only charts. See docs/CALIBRATION.md, open
+# question 1, and the README's limitations section. Only relative comparisons
+# under this one profile are meaningful either way.
 DEFAULT_ENGINE = EngineProfile(
     prefill_tokens_per_s=20000.0,
     decode_iter_s_at_batch1=0.010,

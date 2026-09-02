@@ -36,6 +36,12 @@ class EngineProfile:
             raise ValueError("decode_iter_s_at_batch1 must be positive")
         if self.batch_slowdown_alpha < 0:
             raise ValueError("batch_slowdown_alpha must be non-negative")
+        if self.batch_slowdown_alpha >= 1:
+            raise ValueError(
+                "batch_slowdown_alpha must be < 1: the simulator's closed-form "
+                "decode solve is b* = A*(1-alpha)/(1-B), which requires alpha < 1; "
+                "at or above 1 it yields a negative batch that silently clamps to 1"
+            )
         if self.max_batch_size <= 0:
             raise ValueError("max_batch_size must be positive")
 
