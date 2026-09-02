@@ -48,30 +48,94 @@ available to forecasting on a given workload. If that gap is small, H1 through H
 uninteresting on that workload regardless of which predictor wins, and that is itself a
 result worth reporting.
 
-**RESULTS: not filled in by this task. Placeholders below, one table per workload, to be
-replaced from the run in `results/hypotheses.json` (produced by
-`scripts_run_hypotheses.py` against `data/cache/BurstGPT_without_fails_1.csv`).**
+## Results
 
-### Oracle versus constant (headroom)
+Run: trace `BurstGPT_without_fails_1.csv`, intervals `[4550:4950]`, 400 of the trace's
+29,278 intervals. Target violation rate 1.0%, SLA TTFT 0.5s / ITL 0.05s, warmup 5
+intervals, headroom grid `[1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 9.0, 12.0]`. Every predictor
+below is swept to the cheapest headroom on that grid that meets the target before
+GPU-hours are compared; comparing GPU-hours at unmatched violation rates is meaningless.
+Produced by `scripts_run_hypotheses.py`, results in `results/hypotheses.json`.
 
-`<PLACEHOLDER: oracle GPU-hours vs constant GPU-hours at the same target violation rate,
-per workload>`
+Request rate is scaled 20x for every table below. At its true rate this slice of
+BurstGPT sits far below what one engine can serve under the placeholder engine profile
+(see Known limitations): at 1x, 0 of the 400 intervals need more than one prefill
+engine, so every predictor's forecast maps to the same provisioning decision and the
+benchmark cannot discriminate between predictors at all. At 20x, 247 of 400 do.
+BurstGPT's own README endorses scaling RPS to match an evaluation setup; the scaling is
+applied identically to every predictor and is an experiment configuration, not a change
+to anything under test.
 
-### H1: TSFM versus the classical predictors
+### Bracketing: oracle versus constant
 
-`<PLACEHOLDER: one table per workload, columns predictor / GPU-hours / SLO violation rate
-/ headroom, sorted by GPU-hours, for constant, arima, kalman, prophet, timesfm, chronos,
-oracle>`
+| predictor | GPU-hours | violation rate | matched target | headroom |
+|---|---|---|---|---|
+| `oracle` | 73.85 | 0.00% | yes | 1.00 |
+| `constant` | 175.00 | 0.49% | yes | 3.00 |
 
-### H2: quantile provisioning versus point provisioning
+Perfect foresight is 58% cheaper than last-value at the same target, so there is real
+and large headroom for forecasting on this workload. That framing matters for H1 through
+H3 below: a negative result there means these forecasters did not capture the available
+headroom, not that there was nothing to capture.
 
-`<PLACEHOLDER: point policy GPU-hours vs quantile policy GPU-hours at matched violation
-rate, per predictor per workload>`
+### H1: a TSFM versus the classical predictors
+
+| predictor | GPU-hours | violation rate | matched target | headroom |
+|---|---|---|---|---|
+| `oracle` | 73.85 | 0.00% | yes | 1.00 |
+| `constant` | 175.00 | 0.49% | yes | 3.00 |
+| `timesfm` | 176.85 | 0.49% | yes | 3.00 |
+| `chronos` | 264.05 | 0.27% | yes | 5.00 |
+| `kalman` | 370.30 | 0.93% | yes | 5.00 |
+| `arima` | 501.95 | 0.24% | yes | 9.00 |
+| `prophet` | 1253.95 | 2.35% | **no** | 12.00 |
+
+**H1 does not hold.** The cheapest predictor meeting the target is `constant`, plain
+last-value. `timesfm` is within 1.1% of it, which on a single 400-interval window with
+no repetition is a tie at this resolution, not a win for either. `prophet` never reached
+the target anywhere on the grid, so its GPU-hours are not comparable to the rows above
+it; it is included for completeness, not as a competitive result.
+
+The practically strongest finding here is about the incumbent, not about the hypothesis:
+`arima` is Dynamo's shipped default (`load_predictor = "arima"`), and it costs 2.9x the
+GPU-hours of `constant` while meeting the same target, and took 2382.5 seconds of
+forecasting compute against `constant`'s 0.0 seconds, both measured on this run with the
+machine otherwise idle. It is beaten on both axes by doing nothing. Part of why: as the
+Known limitations section below records, our ARIMA frequently selects order `(0, 1, 0)`,
+a pure random walk, on this trace, so much of the time it is already close to `constant`
+in what it predicts, at far higher compute cost.
+
+### H2: quantile versus point provisioning
+
+Only `timesfm` and `chronos` express quantiles; every other predictor degrades to the
+point policy by design, which is the fair comparison here rather than an exclusion.
+
+| predictor | point GPU-hours | point violation | quantile GPU-hours | quantile violation |
+|---|---|---|---|---|
+| `timesfm` | 176.85 | 0.49% | 221.80 | 0.28% |
+| `chronos` | 264.05 | 0.27% | 179.25 | 0.99% |
+
+**H2 does not hold cleanly.** Quantile provisioning helped `chronos` (32% cheaper) and
+hurt `timesfm` (25% dearer). One predictor helped and one hurt is not evidence for the
+interface change the hypothesis proposes.
 
 ### H3: multivariate versus univariate forecasting
 
-`<PLACEHOLDER: timesfm_multivariate vs timesfm_univariate GPU-hours and violation rate,
-per workload>`
+| configuration | GPU-hours | violation rate |
+|---|---|---|
+| `timesfm` multivariate | 176.15 | 0.49% |
+| `timesfm` univariate | 176.85 | 0.49% |
+
+**H3 does not hold.** A 0.4% difference on one window with no repetition is noise, not
+evidence that joint forecasting helps or hurts.
+
+### The trace's quiet opening window
+
+The same run against the trace's quiet opening window (intervals 0 to 400, unscaled)
+produced identical numbers for all seven predictors: every interval landed at the
+provisioning floor, because request load there sits far below what one engine can
+serve. That is a real property of this workload, not a benchmark artifact, and is
+recorded in `results/hypotheses_lowload_window0.json`.
 
 ## How to run it
 
@@ -82,12 +146,12 @@ pip install -e .[timesfm]             # non-commercial, non-production weights, 
 pip install -e .[chronos]             # Apache-2.0 weights
 
 mkdir -p data/cache
-curl -L -o data/cache/BurstGPT_1.csv \
-  https://raw.githubusercontent.com/HPMLL/BurstGPT/main/data/BurstGPT_1.csv
-# see docs/CALIBRATION.md, question 4, for why the without-fails variant is
-# used for the headline results if you want that file instead
+curl -L -o data/cache/BurstGPT_without_fails_1.csv \
+  https://github.com/HPMLL/BurstGPT/releases/download/v2.0/BurstGPT_without_fails_1.csv
+# the headline results in ## Results above are from this without-fails variant, not
+# BurstGPT_1.csv; see docs/CALIBRATION.md, question 4, for why
 
-uv run planner-bench --workload data/cache/BurstGPT_1.csv \
+uv run planner-bench --workload data/cache/BurstGPT_without_fails_1.csv \
   --predictors constant arima oracle
 ```
 
@@ -178,6 +242,11 @@ Written now, not added later under review pressure.
   end to end on a laptop. Every scoreboard states the size of the slice it evaluated
   against the trace's true length; results above this line should be read against that
   stated window, not assumed to hold over the full trace.
+- **The headline results are a single window with no repetition.** They come from one
+  400-interval slice run once per predictor, not a distribution over multiple windows or
+  seeds. Differences of a few percent (`timesfm` versus `constant` in H1, multivariate
+  versus univariate in H3) are not resolvable at this sample size and should be read as
+  ties, not as an ordering of predictors in general.
 - **Our ARIMA is not Dynamo's ARIMA.** Ours refits `pmdarima.auto_arima` from scratch on
   every call; Dynamo's upstream implementation fits once and updates incrementally, and has
   a `log1p` fallback path ours does not. An audit comparing the two measured ours as
