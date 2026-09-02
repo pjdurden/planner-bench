@@ -1,0 +1,185 @@
+import pytest
+from planner_bench.engine import EngineProfile
+from planner_bench.policy import SlaTargets
+from planner_bench import runner
+from planner_bench.runner import (
+    RunConfig,
+    evaluate,
+    forecast_series,
+    run,
+    sweep_headroom,
+)
+from planner_bench.traces.synthetic import step_burst
+from planner_bench.types import IntervalSeries
+
+ENGINE = EngineProfile(20000.0, 0.010, 0.02, 256)
+TARGETS = SlaTargets(0.5, 0.05)
+SERIES = step_burst(n_intervals=40)
+
+
+def _cfg(name, headroom=1.0):
+    return RunConfig(predictor=name, engine=ENGINE, targets=TARGETS, headroom=headroom)
+
+
+def test_run_scores_only_the_post_warmup_intervals():
+    m = run(SERIES, _cfg("constant"))
+    assert m.n_intervals == len(SERIES) - 5
+
+
+def test_run_is_deterministic():
+    assert run(SERIES, _cfg("constant")).to_dict() == run(SERIES, _cfg("constant")).to_dict()
+
+
+def test_oracle_weakly_dominates_constant_on_a_burst():
+    """The invariant that catches a broken harness.
+
+    Perfect foresight cannot be worse than last-value on both axes at once.
+    """
+    oracle = run(SERIES, _cfg("oracle"))
+    constant = run(SERIES, _cfg("constant"))
+    assert oracle.slo_violation_rate <= constant.slo_violation_rate + 1e-9
+
+
+def test_constant_misses_the_burst_onset():
+    """A last-value predictor must under-provision the interval a burst starts."""
+    assert run(SERIES, _cfg("constant")).intervals_under >= 1
+
+
+def test_oracle_never_violates_on_a_step_burst():
+    assert run(SERIES, _cfg("oracle")).slo_violation_rate == pytest.approx(0.0)
+
+
+def test_more_headroom_trades_gpu_hours_for_fewer_violations():
+    lean = run(SERIES, _cfg("constant", headroom=1.0))
+    padded = run(SERIES, _cfg("constant", headroom=3.0))
+    assert padded.gpu_hours > lean.gpu_hours
+    assert padded.slo_violation_rate <= lean.slo_violation_rate
+
+
+def test_sweep_headroom_finds_the_cheapest_setting_meeting_the_target():
+    # The grid has to reach past 8.0. The burst is ten times the base rate, so a
+    # last-value forecast of 2.0 rps only buys the third prefill engine that a
+    # rate of 20.0 rps actually needs once ceil(2 * h / 8) >= 3, meaning h > 8.
+    # Every point at or below 5.0 sits at a violation rate of 0.125, so a grid
+    # that stopped at 5.0 could not tell a working sweep from a broken one.
+    # 12.0 is included so the answer is not merely the largest grid point.
+    grid = [1.0, 1.5, 2.0, 3.0, 5.0, 9.0, 12.0]
+    headroom, metrics = sweep_headroom(
+        SERIES, _cfg("constant"), target_violation_rate=0.01, grid=grid,
+    )
+    assert metrics.slo_violation_rate <= 0.01
+    assert headroom in grid
+    assert headroom == 9.0  # the cheapest point that meets it, not the largest
+
+
+def test_sweep_returns_the_largest_grid_point_when_the_target_is_unreachable():
+    headroom, _ = sweep_headroom(
+        SERIES, _cfg("constant"), target_violation_rate=-1.0, grid=[1.0, 2.0],
+    )
+    assert headroom == 2.0
+
+
+# The split of the loop into forecast_series and evaluate, and the
+# over-provisioning counterfactual the runner feeds to summarise.
+
+
+@pytest.mark.parametrize("headroom", [1.0, 2.0, 5.0])
+def test_split_loop_matches_the_single_pass_loop(headroom):
+    """evaluate over precomputed forecasts is the same run as run() itself.
+
+    This is what makes the sweep's one-forecast-many-evaluations shortcut sound:
+    headroom is applied by the policy, after the forecast exists.
+    """
+    cfg = _cfg("constant", headroom=headroom)
+    forecasts = forecast_series(SERIES, cfg.predictor, cfg.warmup)
+    assert evaluate(SERIES, forecasts, cfg).to_dict() == run(SERIES, cfg).to_dict()
+
+
+def test_forecast_series_covers_every_interval_including_warmup():
+    forecasts = forecast_series(SERIES, "constant", warmup=5)
+    assert len(forecasts) == len(SERIES)
+    # Index i is the forecast of interval i, so last-value lines up one behind.
+    assert forecasts[7].rate == SERIES.request_rate[6]
+
+
+def test_oracle_forecast_is_the_next_interval_exactly():
+    forecasts = forecast_series(SERIES, "oracle", warmup=5)
+    assert [f.rate for f in forecasts] == SERIES.request_rate
+
+
+def test_sweep_forecasts_once_per_predictor(monkeypatch):
+    """The whole point of the split: a six point grid must not fit six times."""
+    calls = []
+    real = runner.forecast_series
+
+    def counting(series, predictor, warmup):
+        calls.append(predictor)
+        return real(series, predictor, warmup)
+
+    monkeypatch.setattr(runner, "forecast_series", counting)
+    runner.sweep_headroom(
+        SERIES, _cfg("constant"), target_violation_rate=0.01,
+        grid=[1.0, 1.5, 2.0, 3.0, 5.0, 9.0],
+    )
+    assert calls == ["constant"]
+
+
+def test_intervals_over_is_reported_against_the_true_requirement():
+    """The counterfactual is what the policy needed, so the oracle never overshoots."""
+    assert run(SERIES, _cfg("oracle")).intervals_over == 0
+    # Padding a last-value predictor by 5x does overshoot, on the intervals where
+    # it is still carrying the burst's rate forward into a quiet interval.
+    assert run(SERIES, _cfg("constant", headroom=5.0)).intervals_over > 0
+
+
+def test_counterfactual_ignores_the_runs_configured_headroom():
+    """What was needed is a property of the workload, not of the sweep point."""
+    lean = run(SERIES, _cfg("oracle", headroom=1.0))
+    padded = run(SERIES, _cfg("oracle", headroom=2.5))
+    # At headroom 1.0 the oracle provisions exactly the requirement. If the
+    # counterfactual tracked the configured headroom, 2.5x would still look
+    # exactly-sized rather than over-provisioned.
+    assert lean.intervals_over == 0
+    assert padded.intervals_over > 0
+
+
+def test_intervals_over_is_none_when_the_true_requirement_is_undefined():
+    """An unmeetable interval must not be given a fabricated requirement."""
+    n = 12
+    # The engine prefills 20000 tok/s, so a 40000 token input takes 2.0 s and can
+    # never meet a 0.5 s TTFT target however many engines are provisioned. Only
+    # the final interval is affected, so the forecast the policy actually acts on
+    # stays feasible and the run still completes.
+    series = IntervalSeries(
+        name="unmeetable-tail",
+        interval_s=180.0,
+        request_rate=[2.0] * n,
+        isl=[2000.0] * (n - 1) + [40000.0],
+        osl=[200.0] * n,
+    )
+    metrics = run(series, _cfg("constant"))
+    assert metrics.intervals_over is None
+    assert metrics.n_intervals == n - 5
+
+
+def test_warmup_must_leave_something_to_score():
+    with pytest.raises(ValueError, match="no intervals to score"):
+        run(SERIES, RunConfig(
+            predictor="constant", engine=ENGINE, targets=TARGETS, warmup=len(SERIES),
+        ))
+
+
+def test_evaluate_rejects_a_forecast_list_of_the_wrong_length():
+    forecasts = forecast_series(SERIES, "constant", warmup=5)
+    with pytest.raises(ValueError, match="same length"):
+        evaluate(SERIES, forecasts[:-1], _cfg("constant"))
+
+
+def test_sweep_rejects_an_empty_grid():
+    with pytest.raises(ValueError, match="grid must not be empty"):
+        sweep_headroom(SERIES, _cfg("constant"), target_violation_rate=0.5, grid=[])
+
+
+def test_oracle_run_is_deterministic_across_repeats():
+    """set_future resets the instance, so a second run cannot inherit the first."""
+    assert run(SERIES, _cfg("oracle")).to_dict() == run(SERIES, _cfg("oracle")).to_dict()

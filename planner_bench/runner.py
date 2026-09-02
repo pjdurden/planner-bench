@@ -1,0 +1,193 @@
+"""The interval loop that wires predictor, policy, simulator and scoring together.
+
+For each interval i: feed the predictor interval i-1's actuals, ask for a
+prediction of interval i, provision from that prediction, then simulate interval
+i against its true load. The predictor never sees interval i before predicting it.
+
+The loop is split in two on purpose. Forecasting is by far the expensive half
+(a Prophet fit or a foundation-model call per interval per channel) and it does
+not depend on headroom at all: headroom only scales the provisioning that
+happens after a forecast exists. So ``forecast_series`` runs the predictors over
+a trace once, and ``evaluate`` replays those forecasts through the policy, the
+simulator and the scorer as many times as a headroom sweep needs.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+from planner_bench.engine import EngineProfile
+from planner_bench.policy import PointPolicy, SlaTargets
+from planner_bench.predictors import get_predictor
+from planner_bench.predictors.simple import OraclePredictor
+from planner_bench.score import RunMetrics, summarise
+from planner_bench.sim import Simulator
+from planner_bench.types import Forecast, IntervalSeries
+
+
+@dataclass(frozen=True)
+class RunConfig:
+    predictor: str
+    engine: EngineProfile
+    targets: SlaTargets
+    headroom: float = 1.0
+    warmup: int = 5
+
+
+def _check_warmup(series: IntervalSeries, warmup: int) -> None:
+    if warmup < 0:
+        raise ValueError("warmup must not be negative")
+    if warmup >= len(series):
+        raise ValueError(
+            f"warmup {warmup} leaves no intervals to score in a series of "
+            f"length {len(series)}"
+        )
+
+
+def forecast_series(
+    series: IntervalSeries, predictor: str, warmup: int
+) -> list[Forecast]:
+    """Run one predictor over a whole trace and return one forecast per interval.
+
+    The returned list is the same length as the series, warmup intervals
+    included, so index i of the result is always the forecast of interval i.
+    ``warmup`` is validated here rather than used: the predictors are fed every
+    interval regardless, and warmup only decides which intervals get scored.
+    That is what makes the result reusable across headroom settings.
+    """
+    _check_warmup(series, warmup)
+
+    rate_p = get_predictor(predictor)()
+    isl_p = get_predictor(predictor)()
+    osl_p = get_predictor(predictor)()
+
+    channels = (
+        (rate_p, series.request_rate),
+        (isl_p, series.isl),
+        (osl_p, series.osl),
+    )
+    # The oracle is the one predictor that is handed the future on purpose.
+    # set_future also resets the instance, so it has to happen before any
+    # data point is added.
+    for pred, values in channels:
+        if isinstance(pred, OraclePredictor):
+            pred.set_future(list(values))
+
+    forecasts: list[Forecast] = []
+    for i in range(len(series)):
+        if i > 0:
+            rate_p.add_data_point(series.request_rate[i - 1])
+            isl_p.add_data_point(series.isl[i - 1])
+            osl_p.add_data_point(series.osl[i - 1])
+
+        rate = rate_p.predict_next() if i > 0 else series.request_rate[0]
+        isl = isl_p.predict_next() if i > 0 else series.isl[0]
+        osl = osl_p.predict_next() if i > 0 else series.osl[0]
+        # A predictor that has seen nothing yet can return 0 for isl or osl, which
+        # is not a meaningful sequence length. Fall back to the first observation.
+        forecasts.append(
+            Forecast(
+                rate=rate,
+                isl=isl if isl > 0 else series.isl[0],
+                osl=osl if osl > 0 else series.osl[0],
+            )
+        )
+    return forecasts
+
+
+def _required_workers(
+    series: IntervalSeries, engine: EngineProfile, targets: SlaTargets, warmup: int
+) -> list[int] | None:
+    """Workers the policy would have chosen with perfect knowledge of each interval.
+
+    This is the over-provisioning counterfactual: the question is what was
+    actually needed, so it is always evaluated at headroom 1.0 whatever the run
+    is configured with. If any scored interval has a sequence length at which
+    the SLA cannot be met at all, the requirement is undefined for that interval
+    and the whole counterfactual is reported as unavailable rather than guessed.
+    """
+    policy = PointPolicy(engine, targets, headroom=1.0)
+    needed: list[int] = []
+    for i in range(warmup, len(series)):
+        truth = Forecast(
+            rate=series.request_rate[i], isl=series.isl[i], osl=series.osl[i]
+        )
+        try:
+            needed.append(policy.provision(truth).total_workers)
+        except ValueError:
+            return None
+    return needed
+
+
+def evaluate(
+    series: IntervalSeries, forecasts: list[Forecast], config: RunConfig
+) -> RunMetrics:
+    """Provision, simulate and score a trace against forecasts already produced."""
+    _check_warmup(series, config.warmup)
+    if len(forecasts) != len(series):
+        raise ValueError("forecasts and series must be the same length")
+
+    policy = PointPolicy(config.engine, config.targets, headroom=config.headroom)
+    sim = Simulator(config.engine, config.targets)
+
+    results, forecast_rates, actual_rates = [], [], []
+    for i in range(len(series)):
+        result = sim.run_interval(
+            index=i,
+            provision=policy.provision(forecasts[i]),
+            rate=series.request_rate[i],
+            isl=series.isl[i],
+            osl=series.osl[i],
+            interval_s=series.interval_s,
+        )
+        if i >= config.warmup:
+            results.append(result)
+            forecast_rates.append(forecasts[i].rate)
+            actual_rates.append(series.request_rate[i])
+
+    return summarise(
+        results,
+        forecast_rates,
+        actual_rates,
+        required_workers=_required_workers(
+            series, config.engine, config.targets, config.warmup
+        ),
+    )
+
+
+def run(series: IntervalSeries, config: RunConfig) -> RunMetrics:
+    """Score one predictor on one workload."""
+    return evaluate(
+        series, forecast_series(series, config.predictor, config.warmup), config
+    )
+
+
+def sweep_headroom(
+    series: IntervalSeries,
+    config: RunConfig,
+    target_violation_rate: float,
+    grid: list[float],
+) -> tuple[float, RunMetrics]:
+    """Find the cheapest headroom whose violation rate meets the target.
+
+    This is how GPU-hours are compared fairly: every predictor is first tuned to
+    the same SLO violation rate, then their GPU-hours are compared. Comparing
+    cost at unmatched SLO is meaningless.
+
+    The forecasts are produced once and replayed at every grid point. Headroom
+    is applied by the policy, after the forecast, so this is the same answer the
+    naive loop gives at a fraction of the predictor calls.
+    """
+    if not grid:
+        raise ValueError("grid must not be empty")
+
+    forecasts = forecast_series(series, config.predictor, config.warmup)
+
+    best: tuple[float, RunMetrics] | None = None
+    for h in sorted(grid):
+        metrics = evaluate(series, forecasts, replace(config, headroom=h))
+        if metrics.slo_violation_rate <= target_violation_rate:
+            return h, metrics
+        best = (h, metrics)
+    assert best is not None, "grid must not be empty"
+    return best
