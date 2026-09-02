@@ -43,6 +43,14 @@ class RunConfig:
     warmup: int = 5
     policy: str = "point"          # "point" or "quantile"
     quantile_level: float = 0.9
+    # H3: forecast (rate, isl, osl) jointly with TimesFMMultivariate instead
+    # of running three independent univariate predictors. When set, ``run``
+    # ignores ``predictor`` (TimesFMMultivariate is used regardless) and
+    # routes through ``_run_multivariate``, which still calls ``evaluate``
+    # so ``policy`` and ``headroom`` behave exactly as they do elsewhere.
+    # Kept off ``run`` alone (not ``sweep_headroom``): H3 is reported in its
+    # own table, not folded into the H1/H2 sweeps.
+    multivariate: bool = False
 
 
 def _check_warmup(series: IntervalSeries, warmup: int) -> None:
@@ -235,8 +243,49 @@ def evaluate(
     )
 
 
+def _run_multivariate(series: IntervalSeries, config: RunConfig) -> RunMetrics:
+    """H3: one joint forecast of (rate, isl, osl) instead of three independent ones.
+
+    Builds a forecast pass shaped exactly like ``forecast_series_with_counts``
+    (interval 0 forecasts itself, since it has no history; every later
+    interval is fed only what came before it) and then hands the result to
+    the existing ``evaluate``, rather than re-deriving provisioning,
+    simulation and scoring a third time. That is what keeps this path from
+    drifting out of sync with the univariate one as the runner evolves.
+    """
+    from planner_bench.predictors.multivariate import TimesFMMultivariate
+
+    _check_warmup(series, config.warmup)
+
+    pred = TimesFMMultivariate()
+    forecasts: list[Forecast] = []
+    for i in range(len(series)):
+        if i > 0:
+            pred.add_observation(
+                series.request_rate[i - 1], series.isl[i - 1], series.osl[i - 1]
+            )
+            rate, isl, osl = pred.predict_next()
+        else:
+            rate, isl, osl = series.request_rate[0], series.isl[0], series.osl[0]
+
+        # Same guard as forecast_series_with_counts: a cold multivariate
+        # predictor can return 0 for isl/osl, which is not a meaningful
+        # sequence length. Fall back to the first observation.
+        forecasts.append(
+            Forecast(
+                rate=rate,
+                isl=isl if isl > 0 else series.isl[0],
+                osl=osl if osl > 0 else series.osl[0],
+            )
+        )
+
+    return evaluate(series, forecasts, config)
+
+
 def run(series: IntervalSeries, config: RunConfig) -> RunMetrics:
     """Score one predictor on one workload."""
+    if config.multivariate:
+        return _run_multivariate(series, config)
     forecasts = forecast_series(
         series, config.predictor, config.warmup, config.policy, config.quantile_level
     )

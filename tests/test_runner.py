@@ -405,3 +405,163 @@ def test_sweep_headroom_with_counts_forwards_policy_and_quantile_level(monkeypat
         predictor="fake-quantile", engine=ENGINE, targets=TARGETS, policy="point",
     ))
     assert metrics.gpu_hours > point_metrics.gpu_hours
+
+
+# --- Task 13: multivariate wiring (H3) ---
+#
+# TimesFMMultivariate itself is unit-tested in test_multivariate.py. What has
+# to be proven here, at the runner layer, is that RunConfig(multivariate=True)
+# actually routes through TimesFMMultivariate and reuses `evaluate` rather
+# than a third copy of the interval loop, and that it obeys the same
+# cold-start and warmup rules as the univariate path so H3 stays comparable
+# to H1.
+
+
+class _FakeMultivariate:
+    """Stands in for TimesFMMultivariate: no real weights, no network.
+
+    Forecasts a rate far above every channel's last observation, so a test
+    can tell whether the runner actually used its output rather than falling
+    back to last-value or ignoring it entirely.
+    """
+
+    def __init__(self) -> None:
+        self.observations: list[tuple[float, float, float]] = []
+
+    def add_observation(self, rate: float, isl: float, osl: float) -> None:
+        self.observations.append((rate, isl, osl))
+
+    def predict_next(self) -> tuple[float, float, float]:
+        if not self.observations:
+            return (0.0, 0.0, 0.0)
+        rate, isl, osl = self.observations[-1]
+        return (rate + 1000.0, isl, osl)
+
+
+def test_multivariate_config_routes_through_timesfm_multivariate(monkeypatch):
+    from planner_bench.predictors import multivariate
+
+    monkeypatch.setattr(multivariate, "TimesFMMultivariate", _FakeMultivariate)
+
+    cfg = RunConfig(
+        predictor="constant", engine=ENGINE, targets=TARGETS, multivariate=True,
+    )
+    multi = run(SERIES, cfg)
+    point = run(SERIES, RunConfig(predictor="constant", engine=ENGINE, targets=TARGETS))
+    # The fake forecasts 1000 rps above last-value, which every constant-rate
+    # predictor run would never do, so more GPU-hours proves the runner
+    # actually used TimesFMMultivariate's output.
+    assert multi.gpu_hours > point.gpu_hours
+
+
+def test_multivariate_ignores_the_configured_predictor_name(monkeypatch):
+    """H3 forecasts jointly regardless of `predictor`; a config left at its
+    default 'constant' must still route through TimesFMMultivariate, not
+    silently fall back to the univariate constant predictor."""
+    from planner_bench.predictors import multivariate
+
+    monkeypatch.setattr(multivariate, "TimesFMMultivariate", _FakeMultivariate)
+
+    cfg = RunConfig(
+        predictor="constant", engine=ENGINE, targets=TARGETS, multivariate=True,
+    )
+    metrics = run(SERIES, cfg)
+    baseline = run(SERIES, RunConfig(predictor="constant", engine=ENGINE, targets=TARGETS))
+    assert metrics.gpu_hours != baseline.gpu_hours
+
+
+def test_multivariate_reuses_evaluate_rather_than_a_third_loop(monkeypatch):
+    """The whole point of the split elsewhere in this module: a multivariate
+    run must call the same `evaluate` as the univariate path, not a bespoke
+    copy of provision/simulate/score."""
+    from planner_bench.predictors import multivariate
+
+    monkeypatch.setattr(multivariate, "TimesFMMultivariate", _FakeMultivariate)
+
+    calls = []
+    real_evaluate = runner.evaluate
+
+    def counting(series, forecasts, config):
+        calls.append((series, forecasts, config))
+        return real_evaluate(series, forecasts, config)
+
+    monkeypatch.setattr(runner, "evaluate", counting)
+    cfg = RunConfig(
+        predictor="constant", engine=ENGINE, targets=TARGETS, multivariate=True,
+    )
+    run(SERIES, cfg)
+    assert len(calls) == 1
+    assert len(calls[0][1]) == len(SERIES)
+
+
+def test_multivariate_forecast_before_any_observation_is_the_intervals_own_truth(monkeypatch):
+    """Interval 0 has no history, exactly like the univariate path: its
+    forecast is its own ground truth rather than TimesFMMultivariate's
+    before-any-observation zero fallback."""
+    from planner_bench.predictors import multivariate
+
+    seen_first_forecast = {}
+
+    class _RecordingMultivariate(_FakeMultivariate):
+        def predict_next(self):
+            out = super().predict_next()
+            seen_first_forecast.setdefault("value", out)
+            return out
+
+    monkeypatch.setattr(multivariate, "TimesFMMultivariate", _RecordingMultivariate)
+    cfg = RunConfig(
+        predictor="constant", engine=ENGINE, targets=TARGETS, multivariate=True,
+    )
+    run(SERIES, cfg)
+
+    # predict_next is first called for interval 1 (after interval 0's actual
+    # is added as one observation), never for interval 0 itself, so it is
+    # never asked to forecast from zero observations here.
+    assert seen_first_forecast["value"] != (0.0, 0.0, 0.0)
+
+
+def test_multivariate_forecast_feeds_only_the_previous_intervals_actuals(monkeypatch):
+    """Same no-lookahead invariant as forecast_series
+    (test_forecast_series_covers_every_interval_including_warmup): interval
+    i's forecast must be built only from data up to and including interval
+    i-1, never from its own or a later interval's actual load.
+
+    TimesFMMultivariate's own cold-start rule (fall back to the last
+    observation; zeros before any observation) is unit-tested directly in
+    test_multivariate.py against a mocked loader. Exercising that same
+    cold-start path here through the real class would cross
+    minimum_data_points partway through this 40-interval series and reach
+    the real model (network), which is what _FakeMultivariate avoids while
+    still proving the runner wires observations in the right order.
+    """
+    from planner_bench.predictors import multivariate
+
+    monkeypatch.setattr(multivariate, "TimesFMMultivariate", _FakeMultivariate)
+    cfg = RunConfig(
+        predictor="constant", engine=ENGINE, targets=TARGETS, multivariate=True,
+    )
+
+    forecasts = []
+    real_evaluate = runner.evaluate
+
+    def capturing_evaluate(series, fc, config):
+        forecasts.extend(fc)
+        return real_evaluate(series, fc, config)
+
+    monkeypatch.setattr(runner, "evaluate", capturing_evaluate)
+    run(SERIES, cfg)
+
+    # _FakeMultivariate.predict_next returns last_observation.rate + 1000, so
+    # forecasts[i].rate - 1000 must equal series.request_rate[i-1] for every
+    # scored i: the forecast for each interval is built from the interval
+    # right before it.
+    for i in range(1, len(SERIES)):
+        assert forecasts[i].rate == pytest.approx(SERIES.request_rate[i - 1] + 1000.0)
+
+
+def test_multivariate_respects_warmup_validation():
+    with pytest.raises(ValueError, match="no intervals to score"):
+        run(SERIES, RunConfig(
+            predictor="constant", engine=ENGINE, targets=TARGETS,
+            multivariate=True, warmup=len(SERIES),
+        ))
