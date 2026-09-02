@@ -22,6 +22,11 @@ from planner_bench.types import IntervalSeries
 # by default; --max-intervals in the CLI overrides it.
 DEFAULT_MAX_INTERVALS = 2000
 
+# Floating point tolerance for deciding whether a row's achieved violation
+# rate counts as having met the target, so an equal-in-practice rate that is
+# a hair above the target from rounding is not flagged as a miss.
+_TARGET_MATCH_TOLERANCE = 1e-9
+
 
 def _bounded(series: IntervalSeries, max_intervals: int) -> IntervalSeries:
     """Cap a series to its first ``max_intervals`` intervals.
@@ -63,9 +68,20 @@ def build_scoreboard(
             target_violation_rate=target_violation_rate,
             grid=grid,
         )
+        # The headroom sweep returns the largest grid point's metrics when no
+        # point on the grid reaches the target, rather than raising: see
+        # sweep_headroom's docstring. That means a row's own achieved
+        # violation rate can be worse than the target the header states, and
+        # GPU-hours is then not a fair comparison for that row. Recording
+        # whether the sweep actually matched lets a reader (or a consumer of
+        # the json) tell without re-deriving it from the two rates.
+        matched_target = (
+            metrics.slo_violation_rate <= target_violation_rate + _TARGET_MATCH_TOLERANCE
+        )
         results[name] = {
             "headroom": headroom,
             "fallback_count": fallback_count,
+            "matched_target": matched_target,
             **metrics.to_dict(),
         }
 
@@ -90,7 +106,7 @@ def render_markdown(scoreboard: dict) -> str:
         f"## {scoreboard['workload']}",
         "",
         f"SLA: TTFT {scoreboard['sla']['ttft_s']}s, ITL {scoreboard['sla']['itl_s']}s. "
-        f"Matched at a violation rate of {scoreboard['target_violation_rate']:.1%}.",
+        f"Target violation rate: {scoreboard['target_violation_rate']:.1%}.",
         "",
         f"Evaluated {scoreboard['n_intervals_scored']} of "
         f"{scoreboard['n_intervals_total']} intervals in this trace "
@@ -108,6 +124,21 @@ def render_markdown(scoreboard: dict) -> str:
             "over-provisioned, so a predictor that forecasts more such "
             "intervals can come out cheaper for a reason that has nothing to "
             "do with forecast quality.",
+            "",
+        ]
+
+    missed = sorted(
+        name for name, r in scoreboard["results"].items() if not r["matched_target"]
+    )
+    if missed:
+        names = ", ".join(f"`{name}`" for name in missed)
+        lines += [
+            f"Warning: {names} did not reach the target violation rate on this "
+            "grid; the headroom sweep returned its largest point's metrics "
+            "instead of a point that met the target. GPU-hours is not "
+            "comparable for those rows against rows that did reach the "
+            "target, since they were never tuned to the same violation rate "
+            "in the first place.",
             "",
         ]
 

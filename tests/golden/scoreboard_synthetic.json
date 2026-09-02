@@ -12,6 +12,7 @@
       "intervals_infeasible": 0,
       "intervals_over": 5,
       "intervals_under": 1,
+      "matched_target": false,
       "n_intervals": 35,
       "slo_violation_rate": 0.125,
       "total_requests": 28800.0
@@ -24,6 +25,7 @@
       "intervals_infeasible": 0,
       "intervals_over": 0,
       "intervals_under": 0,
+      "matched_target": true,
       "n_intervals": 35,
       "slo_violation_rate": 0.0,
       "total_requests": 28800.0
