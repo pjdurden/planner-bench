@@ -68,8 +68,26 @@ class TimesFMPredictor(_FallbackTrackingMixin, BasePredictor):
         super().__init__(minimum_data_points=minimum_data_points)
         self.context = context
         self._init_fallback_tracking()
+        # Memo for _forecast(), keyed on len(data_buffer). predict_next() and
+        # predict_quantiles() both call _forecast(); under policy="quantile"
+        # the runner calls both on the same interval, and without this cache
+        # that meant two model forward passes (twice the dominant cost of a
+        # run) and, on a failing interval, fallback_count incremented twice
+        # for what is really one failure. The key changes the moment a new
+        # data point arrives, which is all the invalidation a strictly
+        # growing buffer needs.
+        self._forecast_cache_key: int | None = None
+        self._forecast_cache_value: tuple[float, dict[float, float]] | None = None
 
     def _forecast(self) -> tuple[float, dict[float, float]] | None:
+        key = len(self.data_buffer)
+        if self._forecast_cache_key != key:
+            value = self._compute_forecast()
+            self._forecast_cache_key = key
+            self._forecast_cache_value = value
+        return self._forecast_cache_value
+
+    def _compute_forecast(self) -> tuple[float, dict[float, float]] | None:
         if len(self.data_buffer) < self.minimum_data_points:
             return None
         ctx = np.asarray(self.data_buffer[-self.context:], dtype=np.float32)
@@ -120,6 +138,12 @@ class ChronosPredictor(_FallbackTrackingMixin, BasePredictor):
         self.context = context
         self.model_name = model_name
         self._init_fallback_tracking()
+        # Memo for _quantiles(), keyed on len(data_buffer). Same reasoning as
+        # TimesFMPredictor's cache: predict_next() and predict_quantiles()
+        # both call _quantiles(), and under policy="quantile" the runner
+        # calls both on the same interval.
+        self._quantiles_cache_key: int | None = None
+        self._quantiles_cache_value: dict[float, float] | None = None
 
     def _pipeline(self):
         if self.model_name not in _CHRONOS:
@@ -132,6 +156,14 @@ class ChronosPredictor(_FallbackTrackingMixin, BasePredictor):
         return _CHRONOS[self.model_name]
 
     def _quantiles(self) -> dict[float, float] | None:
+        key = len(self.data_buffer)
+        if self._quantiles_cache_key != key:
+            value = self._compute_quantiles()
+            self._quantiles_cache_key = key
+            self._quantiles_cache_value = value
+        return self._quantiles_cache_value
+
+    def _compute_quantiles(self) -> dict[float, float] | None:
         if len(self.data_buffer) < self.minimum_data_points:
             return None
         try:

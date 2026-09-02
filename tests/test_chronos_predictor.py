@@ -16,11 +16,14 @@ by default.
 
 import sys
 
+import numpy as np
 import pytest
 
 chronos = pytest.importorskip("chronos")
 
-from planner_bench.predictors.tsfm import ChronosPredictor  # noqa: E402
+from planner_bench.predictors.tsfm import _QUANTILE_LEVELS, ChronosPredictor  # noqa: E402
+
+_LEVELS = _QUANTILE_LEVELS
 
 
 def test_falls_back_to_last_value_before_minimum_data_points():
@@ -103,6 +106,72 @@ def test_fallback_count_increments_when_the_model_call_raises(monkeypatch):
     result = p.predict_next()
     assert p.fallback_count == 1
     assert result == p.get_last_value()
+
+
+def test_predict_next_then_predict_quantiles_makes_one_underlying_call(monkeypatch):
+    """Task 13 directed fix: both methods route through the same cached
+    _quantiles() for the same interval, so calling both on one interval must
+    hit the pipeline exactly once, not twice."""
+    p = ChronosPredictor()
+    for v in range(1, 60):
+        p.add_data_point(float(v))
+
+    calls = []
+
+    class _FakePipeline:
+        def predict_quantiles(self, *args, **kwargs):
+            calls.append(1)
+            q = np.array([[[1.0] * len(_LEVELS)]])
+            return q, None
+
+    monkeypatch.setattr(p, "_pipeline", lambda: _FakePipeline())
+    p.predict_next()
+    p.predict_quantiles([0.1, 0.5, 0.9])
+
+    assert len(calls) == 1
+
+
+def test_a_new_data_point_invalidates_the_cache(monkeypatch):
+    """The memo is keyed on len(data_buffer), so a new interval's worth of
+    data must trigger a fresh pipeline call rather than reusing the stale
+    one."""
+    p = ChronosPredictor()
+    for v in range(1, 60):
+        p.add_data_point(float(v))
+
+    calls = []
+
+    class _FakePipeline:
+        def predict_quantiles(self, *args, **kwargs):
+            calls.append(1)
+            q = np.array([[[1.0] * len(_LEVELS)]])
+            return q, None
+
+    monkeypatch.setattr(p, "_pipeline", lambda: _FakePipeline())
+    p.predict_next()
+    p.add_data_point(60.0)
+    p.predict_next()
+
+    assert len(calls) == 2
+
+
+def test_a_failing_interval_increments_fallback_count_exactly_once(monkeypatch):
+    """Before the fix, predict_next() and predict_quantiles() each drove
+    their own call to the failing pipeline, so one bad interval under
+    policy='quantile' silently doubled fallback_count."""
+    p = ChronosPredictor()
+    for v in range(1, 60):
+        p.add_data_point(float(v))
+
+    class _FakePipeline:
+        def predict_quantiles(self, *args, **kwargs):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(p, "_pipeline", lambda: _FakePipeline())
+    p.predict_next()
+    p.predict_quantiles([0.1, 0.5, 0.9])
+
+    assert p.fallback_count == 1
 
 
 def test_missing_extra_raises_instead_of_silently_falling_back(monkeypatch):

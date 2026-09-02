@@ -13,6 +13,7 @@ _forecaster() loader with a stub, never touch the real model and are not
 marked: they are safe and fast to run by default.
 """
 
+import numpy as np
 import pytest
 
 timesfm3 = pytest.importorskip("timesfm3")
@@ -98,6 +99,85 @@ def test_fallback_count_increments_when_the_model_call_raises(monkeypatch):
     result = p.predict_next()
     assert p.fallback_count == 1
     assert result == p.get_last_value()
+
+
+class _CountingForecaster:
+    """Stands in for the real TimesFM3Forecaster: records how many times
+    predict() is actually invoked, without touching real weights."""
+
+    def __init__(self, forecast_value: float = 5.0) -> None:
+        self.calls = 0
+        self.forecast_value = forecast_value
+
+    def predict(self, *args, **kwargs):
+        self.calls += 1
+
+        class _Out:
+            pass
+
+        out = _Out()
+        out.forecast = np.array([[self.forecast_value]])
+        out.quantiles = None
+        return out
+
+
+def test_predict_next_then_predict_quantiles_makes_one_underlying_call(monkeypatch):
+    """Task 13 directed fix: both methods route through the same cached
+    _forecast() for the same interval, so calling both on one interval must
+    hit the model exactly once, not twice."""
+    from planner_bench.predictors import tsfm
+
+    p = TimesFMPredictor()
+    for v in range(1, 60):
+        p.add_data_point(float(v))
+
+    fake = _CountingForecaster()
+    monkeypatch.setattr(tsfm, "_forecaster", lambda: fake)
+
+    p.predict_next()
+    p.predict_quantiles([0.1, 0.5, 0.9])
+
+    assert fake.calls == 1
+
+
+def test_a_new_data_point_invalidates_the_cache(monkeypatch):
+    """The memo is keyed on len(data_buffer), so a new interval's worth of
+    data must trigger a fresh model call rather than reusing the stale one."""
+    from planner_bench.predictors import tsfm
+
+    p = TimesFMPredictor()
+    for v in range(1, 60):
+        p.add_data_point(float(v))
+
+    fake = _CountingForecaster()
+    monkeypatch.setattr(tsfm, "_forecaster", lambda: fake)
+
+    p.predict_next()
+    p.add_data_point(60.0)
+    p.predict_next()
+
+    assert fake.calls == 2
+
+
+def test_a_failing_interval_increments_fallback_count_exactly_once(monkeypatch):
+    """Before the fix, predict_next() and predict_quantiles() each drove
+    their own call to the failing model, so one bad interval under
+    policy='quantile' silently doubled fallback_count."""
+    from planner_bench.predictors import tsfm
+
+    p = TimesFMPredictor()
+    for v in range(1, 60):
+        p.add_data_point(float(v))
+
+    class _Boom:
+        def predict(self, *args, **kwargs):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(tsfm, "_forecaster", lambda: _Boom())
+    p.predict_next()
+    p.predict_quantiles([0.1, 0.5, 0.9])
+
+    assert p.fallback_count == 1
 
 
 def test_missing_extra_raises_instead_of_silently_falling_back(monkeypatch):
