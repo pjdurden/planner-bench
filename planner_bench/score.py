@@ -26,6 +26,12 @@ class RunMetrics:
     n_intervals: int
     total_requests: float
     forecast_mae: float
+    # Scored intervals whose forecast sequence length breached the SLA on its
+    # own, so that no worker count could have met it. Kept separate from
+    # intervals_under: such an interval is a property of the engine profile and
+    # the workload, not a forecasting mistake, and folding it into
+    # intervals_under would blame a predictor for something it could not fix.
+    intervals_infeasible: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -45,6 +51,7 @@ def summarise(
     forecast_rates: list[float],
     actual_rates: list[float],
     required_workers: list[int] | None = None,
+    intervals_infeasible: int = 0,
 ) -> RunMetrics:
     if not results:
         raise ValueError("cannot summarise an empty run")
@@ -74,4 +81,5 @@ def summarise(
         n_intervals=len(results),
         total_requests=total_requests,
         forecast_mae=mae(forecast_rates, actual_rates),
+        intervals_infeasible=intervals_infeasible,
     )

@@ -22,11 +22,20 @@ from planner_bench.predictors import get_predictor
 from planner_bench.predictors.simple import OraclePredictor
 from planner_bench.score import RunMetrics, summarise
 from planner_bench.sim import Simulator
-from planner_bench.types import Forecast, IntervalSeries
+from planner_bench.types import Forecast, IntervalSeries, Provision
 
 
 @dataclass(frozen=True)
 class RunConfig:
+    """One scoring run.
+
+    ``warmup`` is the number of leading intervals that are simulated but not
+    scored, so that every predictor is judged over the same window whatever
+    history it needs. It must be at least 1: interval 0 has no history at all,
+    so its forecast is interval 0's own ground truth, and scoring it would hand
+    every predictor one free perfect interval.
+    """
+
     predictor: str
     engine: EngineProfile
     targets: SlaTargets
@@ -35,8 +44,12 @@ class RunConfig:
 
 
 def _check_warmup(series: IntervalSeries, warmup: int) -> None:
-    if warmup < 0:
-        raise ValueError("warmup must not be negative")
+    if warmup < 1:
+        raise ValueError(
+            "warmup must be at least 1: the forecast for interval 0 is interval "
+            "0's own ground truth, so scoring it would give every predictor a "
+            "free perfect interval"
+        )
     if warmup >= len(series):
         raise ValueError(
             f"warmup {warmup} leaves no intervals to score in a series of "
@@ -131,10 +144,25 @@ def evaluate(
     sim = Simulator(config.engine, config.targets)
 
     results, forecast_rates, actual_rates = [], [], []
+    infeasible = 0
     for i in range(len(series)):
+        try:
+            provision = policy.provision(forecasts[i])
+        except ValueError:
+            # The forecast's sequence length breaches the SLA on its own: one
+            # request's prefill already exceeds the TTFT target, so no worker
+            # count could meet it. That is a property to record, not an error to
+            # abort a whole run over. Provision the policy's own floor and let
+            # the simulator decide the violation flags from the same arithmetic
+            # it applies everywhere else, rather than hand-setting them here.
+            provision = Provision(
+                n_prefill=policy.min_workers, n_decode=policy.min_workers
+            )
+            if i >= config.warmup:
+                infeasible += 1
         result = sim.run_interval(
             index=i,
-            provision=policy.provision(forecasts[i]),
+            provision=provision,
             rate=series.request_rate[i],
             isl=series.isl[i],
             osl=series.osl[i],
@@ -152,6 +180,7 @@ def evaluate(
         required_workers=_required_workers(
             series, config.engine, config.targets, config.warmup
         ),
+        intervals_infeasible=infeasible,
     )
 
 

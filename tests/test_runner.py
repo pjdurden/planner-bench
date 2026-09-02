@@ -38,6 +38,7 @@ def test_oracle_weakly_dominates_constant_on_a_burst():
     oracle = run(SERIES, _cfg("oracle"))
     constant = run(SERIES, _cfg("constant"))
     assert oracle.slo_violation_rate <= constant.slo_violation_rate + 1e-9
+    assert oracle.gpu_hours <= constant.gpu_hours + 1e-9
 
 
 def test_constant_misses_the_burst_onset():
@@ -99,7 +100,16 @@ def test_forecast_series_covers_every_interval_including_warmup():
     forecasts = forecast_series(SERIES, "constant", warmup=5)
     assert len(forecasts) == len(SERIES)
     # Index i is the forecast of interval i, so last-value lines up one behind.
-    assert forecasts[7].rate == SERIES.request_rate[6]
+    # Asserted at the burst onset, index 20, because that is the only place a
+    # shift of any size is visible: everywhere inside the flat base region every
+    # rate is 2.0 and a misaligned forecast would look identical.
+    assert forecasts[20].rate == SERIES.request_rate[19]
+    assert forecasts[20].rate != SERIES.request_rate[20]
+    # Those two catch a forecast that leaked the present, but not one that lags
+    # by a further interval: forecasts[19] and forecasts[20] are both 2.0. Index
+    # 21 is the first forecast that carries the burst, so it is the one that
+    # pins the other direction.
+    assert forecasts[21].rate == SERIES.request_rate[20]
 
 
 def test_oracle_forecast_is_the_next_interval_exactly():
@@ -183,3 +193,90 @@ def test_sweep_rejects_an_empty_grid():
 def test_oracle_run_is_deterministic_across_repeats():
     """set_future resets the instance, so a second run cannot inherit the first."""
     assert run(SERIES, _cfg("oracle")).to_dict() == run(SERIES, _cfg("oracle")).to_dict()
+
+
+def test_warmup_zero_is_rejected():
+    """Interval 0's forecast is its own ground truth, so it must not be scored."""
+    with pytest.raises(ValueError, match="warmup must be at least 1"):
+        run(SERIES, RunConfig(
+            predictor="constant", engine=ENGINE, targets=TARGETS, warmup=0,
+        ))
+
+
+def _unmeetable_forecast_series(n=12, spike_at=6):
+    """A trace whose isl spike makes the *next* interval's forecast unmeetable.
+
+    The engine prefills 20000 tok/s, so a 40000 token input needs 2.0 s of
+    prefill and cannot meet a 0.5 s TTFT target at any worker count. Putting the
+    spike mid-trace means a last-value predictor carries it into the following
+    interval, which is where the policy actually has to act on an infeasible
+    forecast.
+    """
+    isl = [2000.0] * n
+    isl[spike_at] = 40000.0
+    return IntervalSeries(
+        name="unmeetable-spike",
+        interval_s=180.0,
+        request_rate=[2.0] * n,
+        isl=isl,
+        osl=[200.0] * n,
+    )
+
+
+def test_an_infeasible_forecast_does_not_abort_the_run():
+    series = _unmeetable_forecast_series()
+    metrics = run(series, _cfg("constant"))
+    assert metrics.n_intervals == len(series) - 5
+
+
+def test_infeasible_intervals_are_counted_separately():
+    series = _unmeetable_forecast_series()
+    metrics = run(series, _cfg("constant"))
+    # Interval 6 has the isl spike; a last-value predictor forecasts it for
+    # interval 7, which is the interval the policy cannot provision.
+    assert metrics.intervals_infeasible == 1
+
+
+def test_an_infeasible_interval_is_still_marked_violated():
+    """The simulator decides, on the same arithmetic it uses everywhere.
+
+    Asserted on a trace that is unmeetable throughout, so that forecast
+    infeasibility and actual infeasibility coincide on every scored interval.
+    That is the only configuration in which "the infeasible interval violates"
+    is a claim about the same interval; see the separation test below.
+    """
+    n = 12
+    series = IntervalSeries(
+        name="all-unmeetable",
+        interval_s=180.0,
+        request_rate=[2.0] * n,
+        isl=[40000.0] * n,
+        osl=[200.0] * n,
+    )
+    metrics = run(series, _cfg("constant"))
+    assert metrics.n_intervals == n - 5
+    # Every scored interval is infeasible, and every one of them is violated.
+    assert metrics.intervals_infeasible == n - 5
+    assert metrics.intervals_under == n - 5
+    assert metrics.slo_violation_rate == pytest.approx(1.0)
+
+
+def test_infeasible_is_not_the_same_counter_as_under_provisioned():
+    """The guard fires on the forecast; the violation is decided by the truth.
+
+    On the isolated spike the two land on different intervals. Index 6 has the
+    real 40000 token input against a 2000 token forecast, so it is violated but
+    perfectly provisionable. Index 7 carries that 40000 forward as its forecast,
+    so it is infeasible to provision, yet its real load is 2000 tokens and it
+    does not violate. One of each, and they are not the same interval, which is
+    exactly why the two counters must not be folded together.
+    """
+    metrics = run(_unmeetable_forecast_series(), _cfg("constant"))
+    assert metrics.intervals_infeasible == 1
+    assert metrics.intervals_under == 1
+    assert metrics.slo_violation_rate == pytest.approx(1.0 / 7.0)
+
+
+def test_a_feasible_run_reports_no_infeasible_intervals():
+    assert run(SERIES, _cfg("constant")).intervals_infeasible == 0
+    assert run(SERIES, _cfg("oracle")).intervals_infeasible == 0
