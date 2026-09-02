@@ -52,6 +52,24 @@ class RunConfig:
     # own table, not folded into the H1/H2 sweeps.
     multivariate: bool = False
 
+    def __post_init__(self) -> None:
+        # forecast_multivariate_with_counts never populates
+        # Forecast.rate_quantiles (there is no per-channel quantile call in
+        # the joint TimesFMMultivariate path), so QuantilePolicy.provision
+        # would silently fall through to the point rate while the run is
+        # still labelled "quantile" -- the same shape of bug fixed in
+        # sweep_headroom by c602bde one function over. Refuse the
+        # combination outright rather than documenting the silent
+        # degradation.
+        if self.multivariate and self.policy == "quantile":
+            raise ValueError(
+                "RunConfig(multivariate=True, policy='quantile') is not "
+                "supported: forecast_multivariate_with_counts never "
+                "populates Forecast.rate_quantiles, so QuantilePolicy would "
+                "silently degrade to the point rate while the run is still "
+                "labelled 'quantile'. Use policy='point' for multivariate runs."
+            )
+
 
 def _check_warmup(series: IntervalSeries, warmup: int) -> None:
     if warmup < 1:
@@ -209,11 +227,13 @@ def evaluate(
             provision = prov_policy.provision(forecasts[i])
         except ValueError:
             # The forecast's sequence length breaches the SLA on its own: one
-            # request's prefill already exceeds the TTFT target, so no worker
-            # count could meet it. That is a property to record, not an error to
-            # abort a whole run over. Provision the policy's own floor and let
-            # the simulator decide the violation flags from the same arithmetic
-            # it applies everywhere else, rather than hand-setting them here.
+            # request's sequence length already exceeds the TTFT target (the
+            # prefill/ISL path) or the ITL target (the decode/OSL path), so no
+            # worker count could meet it either way. That is a property to
+            # record, not an error to abort a whole run over. Provision the
+            # policy's own floor and let the simulator decide the violation
+            # flags from the same arithmetic it applies everywhere else,
+            # rather than hand-setting them here.
             provision = Provision(
                 n_prefill=prov_policy.min_workers, n_decode=prov_policy.min_workers
             )
@@ -260,11 +280,13 @@ def forecast_multivariate_with_counts(
     caller of this plus ``evaluate`` instead of a third copy of the
     provision/simulate/score loop.
 
-    TimesFMMultivariate has no ``_FallbackTrackingMixin`` (a single joint
-    call does not have the per-channel silent-fallback shape that mixin
-    tracks), so the fallback count is always 0. Returned as a pair anyway so
-    callers that consume ``(forecasts, fallback_count)`` do not need a
-    special case for this path.
+    TimesFMMultivariate does not use ``_FallbackTrackingMixin`` (a single
+    joint call does not have the per-channel shape that mixin tracks across
+    three independent predictors), but it keeps its own ``fallback_count``
+    incremented on the same two degradation paths: the model call raising,
+    and the model returning a non-finite value. ``getattr(pred,
+    "fallback_count", 0)`` below picks it up the same way the univariate
+    path already does for ARIMA/Kalman/Prophet.
     """
     _check_warmup(series, warmup)
     from planner_bench.predictors.multivariate import TimesFMMultivariate

@@ -1,5 +1,24 @@
-"""Name to predictor class. Optional predictors are imported lazily so that
-missing extras produce a clear error only when that predictor is requested."""
+"""Name to predictor class, imported lazily so that a missing optional extra
+is only ever hit when that predictor is actually requested.
+
+``get_predictor`` itself produces a clear, extra-naming error for a missing
+extra only for predictors listed in ``_EXTRA_FOR`` whose *module* fails to
+import (a bare ``ModuleNotFoundError`` from ``importlib.import_module``).
+That covers the classical predictors (``arima``, ``kalman``, ``prophet``),
+whose libraries are imported lazily inside ``predict_next`` rather than at
+module import time, so importing their module never raises on a missing
+extra in the first place -- the clear error surfaces the first time the
+predictor is actually used and its library import fails.
+
+``timesfm`` and ``chronos`` (``planner_bench.predictors.tsfm``) do not go
+through this path for their own missing extras: ``tsfm.py`` imports
+``timesfm3``/``chronos-forecasting`` lazily inside the model-loading
+functions, and translates a missing extra into the same "pip install
+'planner-bench[extra]'" message itself, independently of this registry (see
+``tsfm.py``'s module docstring). ``get_predictor("timesfm")`` therefore
+succeeds and returns the class even with no extra installed; the error, when
+it comes, comes from calling the predictor, not from resolving its name.
+"""
 
 from __future__ import annotations
 

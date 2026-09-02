@@ -1,4 +1,3 @@
-import math
 import pytest
 from planner_bench.engine import EngineProfile
 

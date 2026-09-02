@@ -567,6 +567,25 @@ def test_multivariate_respects_warmup_validation():
         ))
 
 
+def test_multivariate_with_quantile_policy_is_rejected_at_construction():
+    """Important 4 of the final review: forecast_multivariate_with_counts
+    never populates Forecast.rate_quantiles, so QuantilePolicy would
+    silently fall back to the point rate while the run is still labelled
+    "quantile". RunConfig must refuse the combination outright rather than
+    let it through to produce a mislabelled result."""
+    with pytest.raises(ValueError, match="multivariate=True, policy='quantile'"):
+        RunConfig(
+            predictor="constant", engine=ENGINE, targets=TARGETS,
+            multivariate=True, policy="quantile",
+        )
+
+
+def test_multivariate_with_point_policy_is_still_allowed():
+    # Sanity check the guard is specific to policy="quantile", not multivariate itself.
+    RunConfig(predictor="constant", engine=ENGINE, targets=TARGETS,
+              multivariate=True, policy="point")
+
+
 # --- Coordinator fix: sweep_headroom must not silently drop multivariate ---
 #
 # sweep_headroom_with_counts called forecast_series_with_counts(series,

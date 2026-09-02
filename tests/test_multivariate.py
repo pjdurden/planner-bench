@@ -110,6 +110,75 @@ def test_falls_back_to_last_observation_when_the_model_call_raises(monkeypatch):
     assert p.predict_next() == (9.0, 2000.0, 200.0)
 
 
+def test_fallback_count_increments_when_the_model_call_raises(monkeypatch):
+    """Important 3 of the final review: the caught-exception path must count,
+    not just log at debug, or a published H3 fallback total carries no
+    evidence either way. Mirrors _FallbackTrackingMixin's contract for the
+    classical predictors, applied here since TimesFMMultivariate does not
+    use that mixin."""
+    from planner_bench.predictors import multivariate
+
+    class _Boom:
+        def predict(self, *args, **kwargs):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(multivariate, "_forecaster", lambda: _Boom())
+
+    p = TimesFMMultivariate()
+    for i in range(1, 10):
+        p.add_observation(rate=float(i), isl=2000.0, osl=200.0)
+
+    assert p.fallback_count == 0
+    p.predict_next()
+    assert p.fallback_count == 1
+    p.predict_next()
+    assert p.fallback_count == 2
+
+
+def test_fallback_count_increments_when_a_forecast_value_is_not_finite(monkeypatch):
+    """Same contract as above for the other degradation path: a non-finite
+    model output must also count as a fallback, not just trigger the
+    last-observation return."""
+    from planner_bench.predictors import multivariate
+
+    class _Fake:
+        def predict(self, *args, **kwargs):
+            class _Out:
+                forecast = [[9.0], [float("inf")], [300.0]]
+
+            return _Out()
+
+    monkeypatch.setattr(multivariate, "_forecaster", lambda: _Fake())
+
+    p = TimesFMMultivariate()
+    for i in range(1, 10):
+        p.add_observation(rate=float(i), isl=2000.0, osl=200.0)
+
+    assert p.fallback_count == 0
+    p.predict_next()
+    assert p.fallback_count == 1
+
+
+def test_fallback_count_starts_at_zero_and_does_not_increment_on_success(monkeypatch):
+    from planner_bench.predictors import multivariate
+
+    class _Fake:
+        def predict(self, *args, **kwargs):
+            class _Out:
+                forecast = [[9.0], [3000.0], [300.0]]
+
+            return _Out()
+
+    monkeypatch.setattr(multivariate, "_forecaster", lambda: _Fake())
+
+    p = TimesFMMultivariate()
+    assert p.fallback_count == 0
+    for i in range(1, 10):
+        p.add_observation(rate=float(i), isl=2000.0, osl=200.0)
+    p.predict_next()
+    assert p.fallback_count == 0
+
+
 def test_missing_extra_raises_instead_of_silently_falling_back(monkeypatch):
     """Mirrors tsfm.py's own invariant: a missing timesfm3 install is a
     configuration error, not a forecast that failed, and predict_next must

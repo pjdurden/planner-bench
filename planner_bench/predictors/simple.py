@@ -40,7 +40,7 @@ class OraclePredictor(BasePredictor):
         self._future = list(values)
         self._consumed = 0
         self.data_buffer = []
-        self._seen_nonzero_since_idle_reset = False
+        self.reset_idle_skip()
 
     def add_data_point(self, value: float) -> None:
         super().add_data_point(value)

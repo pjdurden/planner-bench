@@ -5,8 +5,8 @@ report achieved TTFT, achieved ITL and GPU-seconds burned. The simulator always
 sees ground truth; predictors never do.
 
 This is an approximation, not an engine simulator. Only relative comparisons
-between predictors under the same model are meaningful. See the fidelity section
-of the README.
+between predictors under the same model are meaningful. See the
+``## Known limitations`` section of the README.
 """
 
 from __future__ import annotations

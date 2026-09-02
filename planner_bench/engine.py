@@ -6,7 +6,7 @@ batch size that meets an ITL target via Little's law. See
 ``components/src/dynamo/planner/core/perf_model/{prefill,decode}.py`` upstream.
 
 This is an analytic approximation, not a simulation of a real engine. See the
-fidelity section of the README.
+``## Known limitations`` section of the README.
 """
 
 from __future__ import annotations

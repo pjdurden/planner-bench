@@ -19,6 +19,16 @@ MAX_INTERVALS = int(sys.argv[1]) if len(sys.argv) > 1 else 400
 START = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 RATE_SCALE = float(sys.argv[3]) if len(sys.argv) > 3 else 1.0
 WARMUP = 5
+# README's ## Results table is produced by exactly this (MAX_INTERVALS, START,
+# RATE_SCALE) triple: `python scripts_run_hypotheses.py 400 4550 20`. A bare run
+# (all three arguments defaulted) lands on the trace's quiet opening window
+# instead, which is degenerate -- see "The trace's quiet opening window" in the
+# README. Every run gets its own output file named after its own arguments, so
+# a bare or exploratory run can never clobber the published results/hypotheses.json;
+# that file is only (re)written when the arguments match the published config.
+OUT_PATH = Path(f"results/hypotheses_w{START}_n{MAX_INTERVALS}_x{RATE_SCALE:g}.json")
+PUBLISHED_ARGS = (400, 4550, 20.0)
+IS_PUBLISHED_RUN = (MAX_INTERVALS, START, RATE_SCALE) == PUBLISHED_ARGS
 TARGET = 0.01
 GRID = [1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 9.0, 12.0]
 ENGINE = EngineProfile(20000.0, 0.010, 0.02, 256)
@@ -59,6 +69,16 @@ def row(h, m, matched, fallbacks, secs):
             "forecast_seconds": round(secs, 1), **m.to_dict()}
 
 
+def write_outputs(out):
+    """Write this run's own output file, and refresh results/hypotheses.json
+    only when the arguments match the published configuration (400 4550 20).
+    A bare or exploratory run must never overwrite the headline results.
+    """
+    OUT_PATH.write_text(json.dumps(out, indent=2, sort_keys=True))
+    if IS_PUBLISHED_RUN:
+        Path("results/hypotheses.json").write_text(json.dumps(out, indent=2, sort_keys=True))
+
+
 full = load_burstgpt(TRACE, interval_s=180.0)
 series = bounded(full, MAX_INTERVALS, START)
 out = {"trace": TRACE.name, "n_intervals_total": len(full), "n_intervals_evaluated": len(series), "window_start": START, "rate_scale": RATE_SCALE,
@@ -79,7 +99,7 @@ for name in PREDICTORS:
           f"H1 gpu={out['H1'][name]['gpu_hours']:.2f} viol={out['H1'][name]['slo_violation_rate']:.4f}  "
           f"H2 gpu={out['H2'][name]['gpu_hours']:.2f} viol={out['H2'][name]['slo_violation_rate']:.4f}",
           flush=True)
-    Path("results/hypotheses.json").write_text(json.dumps(out, indent=2, sort_keys=True))
+    write_outputs(out)
 
 t0 = time.time()
 mv_forecasts, mv_fb = forecast_multivariate_with_counts(series, WARMUP)
@@ -90,5 +110,6 @@ out["H3"]["timesfm_univariate"] = out["H1"]["timesfm"]
 print(f"  {'mv-timesfm':9s} forecast {secs:7.1f}s  "
       f"H3 gpu={m.gpu_hours:.2f} viol={m.slo_violation_rate:.4f}", flush=True)
 
-Path("results/hypotheses.json").write_text(json.dumps(out, indent=2, sort_keys=True))
-print("wrote results/hypotheses.json", flush=True)
+write_outputs(out)
+print(f"wrote {OUT_PATH}" + (" and results/hypotheses.json (published config)"
+                              if IS_PUBLISHED_RUN else ""), flush=True)

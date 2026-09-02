@@ -26,8 +26,11 @@ import pandas as pd
 from planner_bench.types import IntervalSeries
 
 _DOWNLOAD_HINT = (
-    "BurstGPT trace not found. Download BurstGPT_1.csv from "
-    "https://github.com/HPMLL/BurstGPT (CC-BY-4.0) into data/cache/."
+    "BurstGPT trace not found. Download BurstGPT_without_fails_1.csv (the variant "
+    "this benchmark's headline results use, with zero-token failed requests already "
+    "filtered out; see docs/CALIBRATION.md, question 4) from "
+    "https://github.com/HPMLL/BurstGPT (CC-BY-4.0) into data/cache/. The with-failures "
+    "variant, BurstGPT_1.csv, is also available there if you specifically want it."
 )
 
 

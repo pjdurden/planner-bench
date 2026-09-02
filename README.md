@@ -66,6 +66,16 @@ BurstGPT's own README endorses scaling RPS to match an evaluation setup; the sca
 applied identically to every predictor and is an experiment configuration, not a change
 to anything under test.
 
+Reproduce every table below with:
+
+```bash
+python scripts_run_hypotheses.py 400 4550 20
+```
+
+The three arguments are `MAX_INTERVALS START RATE_SCALE`: 400 intervals, starting at
+offset 4550 in the trace, request rate scaled 20x. This writes
+`results/hypotheses.json`.
+
 ### Bracketing: oracle versus constant
 
 | predictor | GPU-hours | violation rate | matched target | headroom |
@@ -73,10 +83,23 @@ to anything under test.
 | `oracle` | 73.85 | 0.00% | yes | 1.00 |
 | `constant` | 175.00 | 0.49% | yes | 3.00 |
 
-Perfect foresight is 58% cheaper than last-value at the same target, so there is real
-and large headroom for forecasting on this workload. That framing matters for H1 through
-H3 below: a negative result there means these forecasters did not capture the available
-headroom, not that there was nothing to capture.
+Perfect foresight is roughly 50 to 58% cheaper than last-value at the same target (the
+headroom grid is coarse enough, see Known limitations, that the exact figure depends on
+where in the grid each row's true minimum headroom falls; 58% is the upper end, read off
+the reported grid points directly), so there is real and large headroom for forecasting
+on this workload. That framing matters for H1 through H3 below: a negative result there
+means these forecasters did not capture the available headroom, not that there was
+nothing to capture.
+
+At equal headroom, `oracle` and `constant` cost identical GPU-hours on this window at
+every grid point tested (verified directly: 73.85, 85.60, 96.30, 122.65, 175.00, 278.80,
+482.70 and 636.30 at headroom 1.00 through 12.00, for both predictors, exactly). This is
+because `constant`'s provisioning is a one-interval shift of `oracle`'s: it predicts
+interval *i* with interval *i-1*'s true value, so at a shared headroom the two policies
+size every interval identically except for how quickly they react to a change, which
+headroom (not forecast accuracy) absorbs. The entire oracle-versus-`constant` gap above
+therefore flows through the headroom the sweep selects, not through per-interval sizing.
+Needing no safety margin is precisely the value of foresight.
 
 ### H1: a TSFM versus the classical predictors
 
@@ -91,16 +114,20 @@ headroom, not that there was nothing to capture.
 | `prophet` | 1253.95 | 2.35% | **no** | 12.00 |
 
 **H1 does not hold.** The cheapest predictor meeting the target is `constant`, plain
-last-value. `timesfm` is within 1.1% of it, which on a single 400-interval window with
-no repetition is a tie at this resolution, not a win for either. `prophet` never reached
-the target anywhere on the grid, so its GPU-hours are not comparable to the rows above
-it; it is included for completeness, not as a competitive result.
+last-value. `timesfm` is within roughly 1% of it, which on a single 400-interval window
+with no repetition (and on the same coarse headroom grid as the bracketing figures
+above) is a tie at this resolution, not a win for either. `prophet` never reached the
+target anywhere on the grid, so its GPU-hours are not comparable to the rows above it;
+it is included for completeness, not as a competitive result.
 
 The practically strongest finding here is about the incumbent, not about the hypothesis:
-`arima` is Dynamo's shipped default (`load_predictor = "arima"`), and it costs 2.9x the
-GPU-hours of `constant` while meeting the same target, and took 2382.5 seconds of
-forecasting compute against `constant`'s 0.0 seconds, both measured on this run with the
-machine otherwise idle. It is beaten on both axes by doing nothing. Part of why: as the
+`arima` is Dynamo's shipped default (`load_predictor = "arima"`), and it costs roughly 2
+to 3x the GPU-hours of `constant` while meeting the same target, and took 2382.5 seconds
+of forecasting compute against `constant`'s 0.0 seconds, both measured on this run while
+the machine was concurrently cloning and reading the SageServe repository for the
+calibration research recorded in `docs/CALIBRATION.md` (not otherwise idle); that
+background load affects both numbers identically, so the 2382.5s versus 0.0s gap itself
+is unaffected. It is beaten on both axes by doing nothing. Part of why: as the
 Known limitations section below records, our ARIMA frequently selects order `(0, 1, 0)`,
 a pure random walk, on this trace, so much of the time it is already close to `constant`
 in what it predicts, at far higher compute cost.
@@ -115,9 +142,11 @@ point policy by design, which is the fair comparison here rather than an exclusi
 | `timesfm` | 176.85 | 0.49% | 221.80 | 0.28% |
 | `chronos` | 264.05 | 0.27% | 179.25 | 0.99% |
 
-**H2 does not hold cleanly.** Quantile provisioning helped `chronos` (32% cheaper) and
-hurt `timesfm` (25% dearer). One predictor helped and one hurt is not evidence for the
-interface change the hypothesis proposes.
+**H2 does not hold cleanly.** Quantile provisioning helped `chronos` (roughly 30%
+cheaper) and hurt `timesfm` (roughly 25% dearer); both figures are two rows apart on the
+same coarse headroom grid discussed above, so read them as "helped substantially" and
+"hurt substantially," not as precise multipliers. One predictor helped and one hurt is
+not evidence for the interface change the hypothesis proposes.
 
 ### H3: multivariate versus univariate forecasting
 
@@ -159,7 +188,11 @@ This writes `scoreboard.json` and `scoreboard.md` and prints the markdown table.
 `--max-intervals` flag bounds how much of the trace is scored (a full BurstGPT trace is
 roughly 29,000 intervals at Dynamo's 180 second cadence, not runnable end to end on a
 laptop); `--policy point|quantile` and `--quantile-level` select the H2 treatment;
-`--list-predictors` prints the available predictor names.
+`--list-predictors` prints the available predictor names. The CLI has no window offset
+or rate-scaling flag, so this invocation only scores the trace's quiet opening region at
+its true rate and will not discriminate between predictors (see "The trace's quiet
+opening window" below); it demonstrates the CLI, not the headline numbers. For the
+published numbers, use the reproducing command in `## Results` above.
 
 ## How it works
 
@@ -247,6 +280,19 @@ Written now, not added later under review pressure.
   seeds. Differences of a few percent (`timesfm` versus `constant` in H1, multivariate
   versus univariate in H3) are not resolvable at this sample size and should be read as
   ties, not as an ordering of predictors in general.
+- **Headroom is swept on a coarse grid.** The grid `[1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 9.0,
+  12.0]` has adjacent ratios up to 1.8x. Every non-oracle row above is reported at the
+  cheapest grid point that meets the target, which is an upper bound on the cost at that
+  row's true minimum feasible headroom, not the true minimum itself: swept at 0.25
+  increments instead, `constant`'s true minimum feasible headroom on this window turned
+  out to be in (2.50, 2.75], costing 162.90 GPU-hours, not the 175.00 reported at the
+  grid's h=3.0. Every reported ratio between two swept rows (the oracle-versus-`constant`
+  percentage, `arima`'s multiple of `constant`, the H2 point-versus-quantile percentages)
+  is therefore upper-biased by the same mechanism and is stated above as a range or a
+  rough figure rather than a precise multiplier. A finer grid would move the magnitudes
+  in this README without changing the ordering of any row or any of the three hypothesis
+  verdicts; it was not run for this pass, since a full finer sweep costs roughly fifty
+  minutes dominated by `arima` and the finding here is about precision, not direction.
 - **Our ARIMA is not Dynamo's ARIMA.** Ours refits `pmdarima.auto_arima` from scratch on
   every call; Dynamo's upstream implementation fits once and updates incrementally, and has
   a `log1p` fallback path ours does not. An audit comparing the two measured ours as
