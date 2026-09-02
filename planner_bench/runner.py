@@ -57,16 +57,24 @@ def _check_warmup(series: IntervalSeries, warmup: int) -> None:
         )
 
 
-def forecast_series(
+def forecast_series_with_counts(
     series: IntervalSeries, predictor: str, warmup: int
-) -> list[Forecast]:
-    """Run one predictor over a whole trace and return one forecast per interval.
+) -> tuple[list[Forecast], int]:
+    """Run one predictor over a whole trace; return its forecasts plus its fallback total.
 
     The returned list is the same length as the series, warmup intervals
     included, so index i of the result is always the forecast of interval i.
     ``warmup`` is validated here rather than used: the predictors are fed every
     interval regardless, and warmup only decides which intervals get scored.
     That is what makes the result reusable across headroom settings.
+
+    The second element is the total number of exception-driven fallbacks
+    (ARIMA, Kalman and Prophet each silently return the last observed value
+    when their fit raises; see ``planner_bench.predictors.classical``) summed
+    across the rate, isl and osl channel predictors. Predictors with no
+    ``fallback_count`` attribute, such as constant and oracle, contribute
+    zero. This is folded into the same pass rather than recomputed separately
+    so that a caller wanting the count never has to forecast a series twice.
     """
     _check_warmup(series, warmup)
 
@@ -105,7 +113,20 @@ def forecast_series(
                 osl=osl if osl > 0 else series.osl[0],
             )
         )
-    return forecasts
+    fallback_count = sum(getattr(pred, "fallback_count", 0) for pred, _ in channels)
+    return forecasts, fallback_count
+
+
+def forecast_series(
+    series: IntervalSeries, predictor: str, warmup: int
+) -> list[Forecast]:
+    """Run one predictor over a whole trace and return one forecast per interval.
+
+    A thin wrapper over ``forecast_series_with_counts`` that drops the
+    fallback total, kept so existing callers that only want forecasts are
+    unaffected by that function's addition.
+    """
+    return forecast_series_with_counts(series, predictor, warmup)[0]
 
 
 def _required_workers(
@@ -191,6 +212,42 @@ def run(series: IntervalSeries, config: RunConfig) -> RunMetrics:
     )
 
 
+def sweep_headroom_with_counts(
+    series: IntervalSeries,
+    config: RunConfig,
+    target_violation_rate: float,
+    grid: list[float],
+) -> tuple[float, RunMetrics, int]:
+    """Find the cheapest headroom whose violation rate meets the target.
+
+    This is how GPU-hours are compared fairly: every predictor is first tuned to
+    the same SLO violation rate, then their GPU-hours are compared. Comparing
+    cost at unmatched SLO is meaningless.
+
+    The forecasts are produced once, via ``forecast_series_with_counts``, and
+    replayed at every grid point. Headroom is applied by the policy, after the
+    forecast, so this is the same answer the naive loop gives at a fraction of
+    the predictor calls. The third element of the result is that single call's
+    fallback total, carried through so a caller that wants it does not have to
+    forecast the series a second time to get it.
+    """
+    if not grid:
+        raise ValueError("grid must not be empty")
+
+    forecasts, fallback_count = forecast_series_with_counts(
+        series, config.predictor, config.warmup
+    )
+
+    best: tuple[float, RunMetrics] | None = None
+    for h in sorted(grid):
+        metrics = evaluate(series, forecasts, replace(config, headroom=h))
+        if metrics.slo_violation_rate <= target_violation_rate:
+            return h, metrics, fallback_count
+        best = (h, metrics)
+    assert best is not None, "grid must not be empty"
+    return best[0], best[1], fallback_count
+
+
 def sweep_headroom(
     series: IntervalSeries,
     config: RunConfig,
@@ -199,24 +256,11 @@ def sweep_headroom(
 ) -> tuple[float, RunMetrics]:
     """Find the cheapest headroom whose violation rate meets the target.
 
-    This is how GPU-hours are compared fairly: every predictor is first tuned to
-    the same SLO violation rate, then their GPU-hours are compared. Comparing
-    cost at unmatched SLO is meaningless.
-
-    The forecasts are produced once and replayed at every grid point. Headroom
-    is applied by the policy, after the forecast, so this is the same answer the
-    naive loop gives at a fraction of the predictor calls.
+    A thin wrapper over ``sweep_headroom_with_counts`` that drops the
+    fallback total, kept so existing callers that only want the headroom and
+    metrics are unaffected by that function's addition.
     """
-    if not grid:
-        raise ValueError("grid must not be empty")
-
-    forecasts = forecast_series(series, config.predictor, config.warmup)
-
-    best: tuple[float, RunMetrics] | None = None
-    for h in sorted(grid):
-        metrics = evaluate(series, forecasts, replace(config, headroom=h))
-        if metrics.slo_violation_rate <= target_violation_rate:
-            return h, metrics
-        best = (h, metrics)
-    assert best is not None, "grid must not be empty"
-    return best
+    headroom, metrics, _ = sweep_headroom_with_counts(
+        series, config, target_violation_rate, grid
+    )
+    return headroom, metrics

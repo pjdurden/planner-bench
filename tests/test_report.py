@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from planner_bench import runner
 from planner_bench.engine import EngineProfile
 from planner_bench.policy import SlaTargets
 from planner_bench.report import build_scoreboard, render_markdown
@@ -87,6 +88,35 @@ def test_fallback_count_is_zero_for_predictors_without_fallback_tracking():
     board = _board()
     assert board["results"]["constant"]["fallback_count"] == 0
     assert board["results"]["oracle"]["fallback_count"] == 0
+
+
+def test_building_a_scoreboard_row_forecasts_exactly_once_per_predictor(monkeypatch):
+    """Regression guard: reading fallback_count off a row must not add a second forecast pass.
+
+    build_scoreboard gets the fallback total from sweep_headroom_with_counts,
+    which calls forecast_series_with_counts exactly once per predictor before
+    its grid loop (see runner.sweep_headroom_with_counts). A version that
+    instead replayed each predictor separately to read fallback_count back
+    out, as an earlier draft of this module did, would call the forecasting
+    function twice per predictor and double the dominant cost of a run at
+    BurstGPT scale. This counts calls to forecast_series_with_counts, since
+    that is what sweep_headroom_with_counts actually calls.
+    """
+    calls = []
+    real = runner.forecast_series_with_counts
+
+    def counting(series, predictor, warmup):
+        calls.append(predictor)
+        return real(series, predictor, warmup)
+
+    monkeypatch.setattr(runner, "forecast_series_with_counts", counting)
+    build_scoreboard(
+        series=step_burst(n_intervals=40),
+        predictors=["constant", "oracle"],
+        engine=ENGINE, targets=TARGETS,
+        target_violation_rate=0.01, grid=[1.0, 1.5, 2.0, 3.0],
+    )
+    assert calls == ["constant", "oracle"]
 
 
 # --- Directed addition 2: intervals_infeasible cannot be hidden behind gpu_hours ---

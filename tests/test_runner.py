@@ -118,20 +118,43 @@ def test_oracle_forecast_is_the_next_interval_exactly():
 
 
 def test_sweep_forecasts_once_per_predictor(monkeypatch):
-    """The whole point of the split: a six point grid must not fit six times."""
+    """The whole point of the split: a six point grid must not fit six times.
+
+    sweep_headroom delegates to sweep_headroom_with_counts, which calls
+    forecast_series_with_counts directly (not forecast_series) so that a
+    caller wanting the fallback total never forecasts the series twice. That
+    is what this counts.
+    """
     calls = []
-    real = runner.forecast_series
+    real = runner.forecast_series_with_counts
 
     def counting(series, predictor, warmup):
         calls.append(predictor)
         return real(series, predictor, warmup)
 
-    monkeypatch.setattr(runner, "forecast_series", counting)
+    monkeypatch.setattr(runner, "forecast_series_with_counts", counting)
     runner.sweep_headroom(
         SERIES, _cfg("constant"), target_violation_rate=0.01,
         grid=[1.0, 1.5, 2.0, 3.0, 5.0, 9.0],
     )
     assert calls == ["constant"]
+
+
+def test_forecast_series_is_transparent_over_forecast_series_with_counts():
+    """forecast_series must still return exactly what it returned before the split."""
+    forecasts, _ = runner.forecast_series_with_counts(SERIES, "constant", warmup=5)
+    assert forecast_series(SERIES, "constant", warmup=5) == forecasts
+
+
+def test_sweep_headroom_is_transparent_over_sweep_headroom_with_counts():
+    """sweep_headroom must still return exactly what it returned before the split."""
+    grid = [1.0, 1.5, 2.0, 3.0, 5.0, 9.0]
+    headroom, metrics, _ = runner.sweep_headroom_with_counts(
+        SERIES, _cfg("constant"), target_violation_rate=0.01, grid=grid,
+    )
+    assert sweep_headroom(SERIES, _cfg("constant"), target_violation_rate=0.01, grid=grid) == (
+        headroom, metrics,
+    )
 
 
 def test_intervals_over_is_reported_against_the_true_requirement():

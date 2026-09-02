@@ -14,8 +14,7 @@ from __future__ import annotations
 
 from planner_bench.engine import EngineProfile
 from planner_bench.policy import SlaTargets
-from planner_bench.predictors import get_predictor
-from planner_bench.runner import RunConfig, sweep_headroom
+from planner_bench.runner import RunConfig, sweep_headroom_with_counts
 from planner_bench.types import IntervalSeries
 
 # A full BurstGPT trace is roughly 29,000 intervals at Dynamo's 180 second
@@ -45,38 +44,6 @@ def _bounded(series: IntervalSeries, max_intervals: int) -> IntervalSeries:
     )
 
 
-def _predictor_fallback_count(series: IntervalSeries, predictor: str) -> int:
-    """Total fallback occurrences a predictor incurs forecasting this series.
-
-    ARIMA, Kalman and Prophet each count how many times their fit raised and
-    they silently returned the last observed value instead (see
-    ``planner_bench.predictors.classical``). ARIMA is Dynamo's shipped
-    default, so a version skew that makes it fail on every call would
-    otherwise degrade it to last-value prediction with nothing in the
-    published output revealing why; any predictor beating a silently
-    degraded ARIMA baseline would look better for a bogus reason.
-
-    ``planner_bench.runner.forecast_series`` constructs its predictor
-    instances internally and discards them once it has their forecasts, so
-    the count is not reachable through it without changing a return type
-    that other already-committed tests pin to a plain list. This replays the
-    same feed loop (a predictor is fed interval i-1 before being asked to
-    forecast interval i) against fresh, disposable instances used only to
-    read ``fallback_count`` back out afterwards. Everything here is
-    deterministic, so the count matches what the real forecast pass saw.
-    Predictors without a ``fallback_count`` attribute, such as constant and
-    oracle, contribute zero.
-    """
-    total = 0
-    for channel in (series.request_rate, series.isl, series.osl):
-        pred = get_predictor(predictor)()
-        for i in range(1, len(series)):
-            pred.add_data_point(channel[i - 1])
-            pred.predict_next()
-        total += getattr(pred, "fallback_count", 0)
-    return total
-
-
 def build_scoreboard(
     series: IntervalSeries,
     predictors: list[str],
@@ -90,7 +57,7 @@ def build_scoreboard(
 
     results = {}
     for name in predictors:
-        headroom, metrics = sweep_headroom(
+        headroom, metrics, fallback_count = sweep_headroom_with_counts(
             scored,
             RunConfig(predictor=name, engine=engine, targets=targets),
             target_violation_rate=target_violation_rate,
@@ -98,7 +65,7 @@ def build_scoreboard(
         )
         results[name] = {
             "headroom": headroom,
-            "fallback_count": _predictor_fallback_count(scored, name),
+            "fallback_count": fallback_count,
             **metrics.to_dict(),
         }
 
