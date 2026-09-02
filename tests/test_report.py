@@ -1,0 +1,165 @@
+import json
+from pathlib import Path
+
+import pytest
+from planner_bench.engine import EngineProfile
+from planner_bench.policy import SlaTargets
+from planner_bench.report import build_scoreboard, render_markdown
+from planner_bench.traces.synthetic import step_burst
+
+ENGINE = EngineProfile(20000.0, 0.010, 0.02, 256)
+TARGETS = SlaTargets(0.5, 0.05)
+GOLDEN = Path("tests/golden/scoreboard_synthetic.json")
+
+
+def _board():
+    return build_scoreboard(
+        series=step_burst(n_intervals=40),
+        predictors=["constant", "oracle"],
+        engine=ENGINE, targets=TARGETS,
+        target_violation_rate=0.01, grid=[1.0, 1.5, 2.0, 3.0],
+    )
+
+
+def test_scoreboard_has_an_entry_per_predictor():
+    board = _board()
+    assert set(board["results"]) == {"constant", "oracle"}
+
+
+def test_scoreboard_records_the_workload_name():
+    assert _board()["workload"] == "synthetic-step-burst"
+
+
+def test_scoreboard_is_deterministic():
+    assert _board() == _board()
+
+
+def test_scoreboard_matches_the_golden_file():
+    if not GOLDEN.exists():
+        GOLDEN.parent.mkdir(parents=True, exist_ok=True)
+        GOLDEN.write_text(json.dumps(_board(), indent=2, sort_keys=True))
+        pytest.skip("golden file created; re-run to compare")
+    assert _board() == json.loads(GOLDEN.read_text())
+
+
+def test_markdown_mentions_every_predictor_and_has_no_em_dashes():
+    md = render_markdown(_board())
+    assert "constant" in md and "oracle" in md
+    assert "—" not in md
+
+
+# --- Directed addition 1: predictor fallback counts reach the scoreboard ---
+
+
+def test_fallback_count_is_zero_on_a_healthy_arima_run():
+    pytest.importorskip("pmdarima")
+    board = build_scoreboard(
+        series=step_burst(n_intervals=40),
+        predictors=["arima"],
+        engine=ENGINE, targets=TARGETS,
+        target_violation_rate=0.01, grid=[1.0, 1.5, 2.0, 3.0],
+    )
+    assert board["results"]["arima"]["fallback_count"] == 0
+
+
+def test_fallback_count_is_nonzero_when_the_fit_always_raises_and_reaches_the_scoreboard(monkeypatch):
+    pytest.importorskip("pmdarima")
+    import pmdarima
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pmdarima, "auto_arima", boom)
+
+    board = build_scoreboard(
+        series=step_burst(n_intervals=40),
+        predictors=["arima"],
+        engine=ENGINE, targets=TARGETS,
+        target_violation_rate=0.01, grid=[1.0, 1.5, 2.0, 3.0],
+    )
+    assert board["results"]["arima"]["fallback_count"] > 0
+
+    md = render_markdown(board)
+    assert "fallback" in md.lower()
+
+
+def test_fallback_count_is_zero_for_predictors_without_fallback_tracking():
+    board = _board()
+    assert board["results"]["constant"]["fallback_count"] == 0
+    assert board["results"]["oracle"]["fallback_count"] == 0
+
+
+# --- Directed addition 2: intervals_infeasible cannot be hidden behind gpu_hours ---
+
+
+def _fake_board(rows: dict[str, int]) -> dict:
+    """Build a minimal scoreboard-shaped dict, one row per (name, intervals_infeasible)."""
+    return {
+        "workload": "fake",
+        "interval_s": 180.0,
+        "n_intervals_total": 40,
+        "n_intervals_scored": 40,
+        "max_intervals": 2000,
+        "target_violation_rate": 0.01,
+        "sla": {"ttft_s": 0.5, "itl_s": 0.05},
+        "results": {
+            name: {
+                "headroom": 1.0,
+                "fallback_count": 0,
+                "gpu_hours": 1.0 + i,
+                "slo_violation_rate": 0.0,
+                "intervals_under": 0,
+                "intervals_over": 0,
+                "n_intervals": 35,
+                "total_requests": 100.0,
+                "forecast_mae": 0.1,
+                "intervals_infeasible": infeasible,
+            }
+            for i, (name, infeasible) in enumerate(rows.items())
+        },
+    }
+
+
+def test_no_warning_when_intervals_infeasible_is_uniform_across_rows():
+    board = _fake_board({"constant": 0, "oracle": 0})
+    md = render_markdown(board)
+    assert "not comparable" not in md.lower()
+
+
+def test_warning_when_intervals_infeasible_differs_across_rows():
+    board = _fake_board({"constant": 3, "oracle": 0})
+    md = render_markdown(board)
+    assert "not comparable" in md.lower()
+    assert "gpu-hours" in md.lower()
+
+
+def test_intervals_infeasible_is_a_scoreboard_field_and_rendered_next_to_gpu_hours():
+    board = _board()
+    for r in board["results"].values():
+        assert "intervals_infeasible" in r
+    md = render_markdown(board)
+    header = [line for line in md.splitlines() if line.startswith("| predictor")][0]
+    cols = [c.strip() for c in header.split("|")]
+    gpu_idx = cols.index("GPU-hours")
+    assert cols[gpu_idx + 1] == "intervals infeasible"
+
+
+# --- Directed addition 3: bound the evaluated window ---
+
+
+def test_max_intervals_bounds_the_scored_window():
+    board = build_scoreboard(
+        series=step_burst(n_intervals=40),
+        predictors=["constant"],
+        engine=ENGINE, targets=TARGETS,
+        target_violation_rate=0.01, grid=[1.0, 1.5, 2.0, 3.0],
+        max_intervals=10,
+    )
+    assert board["n_intervals_scored"] == 10
+    assert board["n_intervals_total"] == 40
+
+
+def test_max_intervals_default_has_no_effect_on_the_synthetic_trace():
+    board = _board()
+    assert board["max_intervals"] == 2000
+    assert board["n_intervals_scored"] == board["n_intervals_total"] == 40
