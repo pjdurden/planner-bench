@@ -1,0 +1,4 @@
+Timestamp,Model,Request tokens,Response tokens,Total tokens,Log Type
+400,ChatGPT,200,100,300,Conversation log
+410,ChatGPT,200,100,300,Conversation log
+800,ChatGPT,500,300,800,Conversation log
