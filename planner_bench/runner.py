@@ -243,19 +243,31 @@ def evaluate(
     )
 
 
-def _run_multivariate(series: IntervalSeries, config: RunConfig) -> RunMetrics:
-    """H3: one joint forecast of (rate, isl, osl) instead of three independent ones.
+def forecast_multivariate_with_counts(
+    series: IntervalSeries, warmup: int
+) -> tuple[list[Forecast], int]:
+    """H3's forecasting pass: one joint TimesFMMultivariate forecast per
+    interval instead of three independent univariate ones.
 
-    Builds a forecast pass shaped exactly like ``forecast_series_with_counts``
-    (interval 0 forecasts itself, since it has no history; every later
-    interval is fed only what came before it) and then hands the result to
-    the existing ``evaluate``, rather than re-deriving provisioning,
-    simulation and scoring a third time. That is what keeps this path from
-    drifting out of sync with the univariate one as the runner evolves.
+    Same shape and same contract as ``forecast_series_with_counts``: the
+    returned list is the same length as the series, warmup intervals
+    included, so index i is always interval i's forecast; interval 0
+    forecasts itself since it has no history, and every later interval is
+    fed only what came before it. That parallel shape is what lets
+    ``sweep_headroom_with_counts`` forecast once and replay the result at
+    every grid point for the multivariate path exactly as it already does
+    for the univariate one, and what lets ``_run_multivariate`` stay a thin
+    caller of this plus ``evaluate`` instead of a third copy of the
+    provision/simulate/score loop.
+
+    TimesFMMultivariate has no ``_FallbackTrackingMixin`` (a single joint
+    call does not have the per-channel silent-fallback shape that mixin
+    tracks), so the fallback count is always 0. Returned as a pair anyway so
+    callers that consume ``(forecasts, fallback_count)`` do not need a
+    special case for this path.
     """
+    _check_warmup(series, warmup)
     from planner_bench.predictors.multivariate import TimesFMMultivariate
-
-    _check_warmup(series, config.warmup)
 
     pred = TimesFMMultivariate()
     forecasts: list[Forecast] = []
@@ -279,6 +291,19 @@ def _run_multivariate(series: IntervalSeries, config: RunConfig) -> RunMetrics:
             )
         )
 
+    fallback_count = getattr(pred, "fallback_count", 0)
+    return forecasts, fallback_count
+
+
+def _run_multivariate(series: IntervalSeries, config: RunConfig) -> RunMetrics:
+    """H3: one joint forecast of (rate, isl, osl) instead of three independent ones.
+
+    A thin wrapper over ``forecast_multivariate_with_counts`` plus the
+    existing ``evaluate``, rather than re-deriving provisioning, simulation
+    and scoring a third time. That is what keeps this path from drifting out
+    of sync with the univariate one as the runner evolves.
+    """
+    forecasts, _ = forecast_multivariate_with_counts(series, config.warmup)
     return evaluate(series, forecasts, config)
 
 
@@ -302,9 +327,17 @@ def sweep_headroom_with_counts(
 
     This is how GPU-hours are compared fairly: every predictor is first tuned to
     the same SLO violation rate, then their GPU-hours are compared. Comparing
-    cost at unmatched SLO is meaningless.
+    cost at unmatched SLO is meaningless. That comparison is exactly what H3
+    needs and previously could not get: this used to call
+    ``forecast_series_with_counts(series, config.predictor, ...)``
+    unconditionally, so a multivariate config produced ordinary univariate
+    forecasts under an H3 label instead of failing -- a published H3 result
+    off this path would have been a univariate result wearing H3's name.
+    ``config.multivariate`` now dispatches to the matching forecasting pass
+    before the grid loop, same as ``run`` already does.
 
-    The forecasts are produced once, via ``forecast_series_with_counts``, and
+    The forecasts are produced once, via ``forecast_series_with_counts`` (or,
+    for a multivariate config, ``forecast_multivariate_with_counts``), and
     replayed at every grid point. Headroom is applied by the policy, after the
     forecast, so this is the same answer the naive loop gives at a fraction of
     the predictor calls. The third element of the result is that single call's
@@ -314,9 +347,12 @@ def sweep_headroom_with_counts(
     if not grid:
         raise ValueError("grid must not be empty")
 
-    forecasts, fallback_count = forecast_series_with_counts(
-        series, config.predictor, config.warmup, config.policy, config.quantile_level
-    )
+    if config.multivariate:
+        forecasts, fallback_count = forecast_multivariate_with_counts(series, config.warmup)
+    else:
+        forecasts, fallback_count = forecast_series_with_counts(
+            series, config.predictor, config.warmup, config.policy, config.quantile_level
+        )
 
     best: tuple[float, RunMetrics] | None = None
     for h in sorted(grid):

@@ -565,3 +565,81 @@ def test_multivariate_respects_warmup_validation():
             predictor="constant", engine=ENGINE, targets=TARGETS,
             multivariate=True, warmup=len(SERIES),
         ))
+
+
+# --- Coordinator fix: sweep_headroom must not silently drop multivariate ---
+#
+# sweep_headroom_with_counts called forecast_series_with_counts(series,
+# config.predictor, ...) unconditionally, with no check on
+# config.multivariate. A multivariate config passed to the sweep therefore
+# produced ordinary univariate forecasts under an H3 label -- it never
+# failed, it just quietly answered the wrong question, and the sweep is
+# exactly the mechanism that matches GPU-hours at equal SLO, which is the
+# only way H3's claim can be evaluated at all.
+
+
+def test_sweep_with_multivariate_uses_the_multivariate_forecaster(monkeypatch):
+    """Regression guard against the silent-univariate bug: a multivariate
+    sweep and a univariate sweep of the *same* config, series and grid must
+    not agree, because the multivariate path is driven by a fake forecaster
+    that predicts 1000 rps above whatever the univariate 'constant'
+    predictor would. If the dispatch on config.multivariate is removed, both
+    calls fall through to forecast_series_with_counts and this test fails.
+    """
+    from planner_bench.predictors import multivariate
+
+    monkeypatch.setattr(multivariate, "TimesFMMultivariate", _FakeMultivariate)
+
+    multi_cfg = RunConfig(
+        predictor="constant", engine=ENGINE, targets=TARGETS, multivariate=True,
+    )
+    uni_cfg = RunConfig(
+        predictor="constant", engine=ENGINE, targets=TARGETS, multivariate=False,
+    )
+    _, multi_metrics, _ = runner.sweep_headroom_with_counts(
+        SERIES, multi_cfg, target_violation_rate=0.01, grid=[1.0],
+    )
+    _, uni_metrics, _ = runner.sweep_headroom_with_counts(
+        SERIES, uni_cfg, target_violation_rate=0.01, grid=[1.0],
+    )
+    assert multi_metrics.gpu_hours != uni_metrics.gpu_hours
+
+
+def test_multivariate_sweep_forecasts_once_per_predictor(monkeypatch):
+    """Mirrors test_sweep_forecasts_once_per_predictor for the multivariate
+    path: a six-point grid must still forecast exactly once, not once per
+    grid point, or a headroom sweep would cost six times the model calls it
+    needs to.
+    """
+    from planner_bench.predictors import multivariate
+
+    monkeypatch.setattr(multivariate, "TimesFMMultivariate", _FakeMultivariate)
+
+    calls = []
+    real = runner.forecast_multivariate_with_counts
+
+    def counting(series, warmup):
+        calls.append(warmup)
+        return real(series, warmup)
+
+    monkeypatch.setattr(runner, "forecast_multivariate_with_counts", counting)
+    cfg = RunConfig(predictor="constant", engine=ENGINE, targets=TARGETS, multivariate=True)
+    runner.sweep_headroom_with_counts(
+        SERIES, cfg, target_violation_rate=0.01,
+        grid=[1.0, 1.5, 2.0, 3.0, 5.0, 9.0],
+    )
+    assert calls == [5]  # RunConfig's default warmup, called exactly once
+
+
+def test_run_multivariate_matches_forecast_then_evaluate(monkeypatch):
+    """Transparency check on the extraction: run() with multivariate=True
+    must still be exactly forecast_multivariate_with_counts followed by
+    evaluate, the same relationship the univariate path already has (see
+    test_split_loop_matches_the_single_pass_loop)."""
+    from planner_bench.predictors import multivariate
+
+    monkeypatch.setattr(multivariate, "TimesFMMultivariate", _FakeMultivariate)
+
+    cfg = RunConfig(predictor="constant", engine=ENGINE, targets=TARGETS, multivariate=True)
+    forecasts, _ = runner.forecast_multivariate_with_counts(SERIES, cfg.warmup)
+    assert evaluate(SERIES, forecasts, cfg).to_dict() == run(SERIES, cfg).to_dict()
