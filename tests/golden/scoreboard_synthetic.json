@@ -3,6 +3,7 @@
   "max_intervals": 2000,
   "n_intervals_scored": 40,
   "n_intervals_total": 40,
+  "policy": "point",
   "results": {
     "constant": {
       "fallback_count": 0,

@@ -49,6 +49,29 @@ def test_markdown_mentions_every_predictor_and_has_no_em_dashes():
     assert "—" not in md
 
 
+# --- Task 12: the scoreboard records which policy produced each row ---
+
+
+def test_scoreboard_records_the_policy_used():
+    assert _board()["policy"] == "point"
+
+
+def test_scoreboard_records_the_quantile_policy_when_selected():
+    board = build_scoreboard(
+        series=step_burst(n_intervals=40),
+        predictors=["constant"],
+        engine=ENGINE, targets=TARGETS,
+        target_violation_rate=0.01, grid=[1.0, 1.5, 2.0, 3.0],
+        policy="quantile", quantile_level=0.9,
+    )
+    assert board["policy"] == "quantile"
+
+
+def test_markdown_states_which_policy_produced_the_board():
+    md = render_markdown(_board())
+    assert "Policy: point" in md
+
+
 # --- Directed addition 1: predictor fallback counts reach the scoreboard ---
 
 
@@ -105,9 +128,9 @@ def test_building_a_scoreboard_row_forecasts_exactly_once_per_predictor(monkeypa
     calls = []
     real = runner.forecast_series_with_counts
 
-    def counting(series, predictor, warmup):
+    def counting(series, predictor, warmup, policy="point", quantile_level=0.9):
         calls.append(predictor)
-        return real(series, predictor, warmup)
+        return real(series, predictor, warmup, policy, quantile_level)
 
     monkeypatch.setattr(runner, "forecast_series_with_counts", counting)
     build_scoreboard(
@@ -131,6 +154,7 @@ def _fake_board(rows: dict[str, int]) -> dict:
     """
     return {
         "workload": "fake",
+        "policy": "point",
         "interval_s": 180.0,
         "n_intervals_total": 40,
         "n_intervals_scored": 40,
@@ -212,6 +236,7 @@ def _matched_board(matched: dict[str, bool]) -> dict:
     """
     return {
         "workload": "fake",
+        "policy": "point",
         "interval_s": 180.0,
         "n_intervals_total": 40,
         "n_intervals_scored": 40,

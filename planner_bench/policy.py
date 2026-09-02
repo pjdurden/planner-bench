@@ -60,3 +60,35 @@ class PointPolicy:
                 forecast.osl,
             ),
         )
+
+
+@dataclass(frozen=True)
+class QuantilePolicy:
+    """Provision for a forecast quantile rather than a point estimate.
+
+    This is the H2 treatment. Dynamo's ``predict_next() -> float`` cannot express
+    uncertainty, so a predictor without quantiles degrades to the point policy,
+    which is precisely the status quo this is being compared against. That
+    fallback is not a convenience: it is what makes the comparison honest, since
+    a predictor that cannot express uncertainty simply IS the point policy.
+    """
+
+    engine: EngineProfile
+    targets: SlaTargets
+    level: float = 0.9
+    headroom: float = 1.0
+    min_workers: int = 1
+
+    def provision(self, forecast: Forecast) -> Provision:
+        q = forecast.rate_quantiles
+        if q:
+            nearest = min(q, key=lambda k: abs(k - self.level))
+            rate = q[nearest]
+        else:
+            rate = forecast.rate
+        point = PointPolicy(
+            self.engine, self.targets, headroom=self.headroom, min_workers=self.min_workers
+        )
+        return point.provision(
+            Forecast(rate=rate, isl=forecast.isl, osl=forecast.osl)
+        )

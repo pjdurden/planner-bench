@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from planner_bench.engine import EngineProfile
-from planner_bench.policy import PointPolicy, SlaTargets
+from planner_bench.policy import PointPolicy, QuantilePolicy, SlaTargets
 from planner_bench.predictors import get_predictor
 from planner_bench.predictors.simple import OraclePredictor
 from planner_bench.score import RunMetrics, summarise
@@ -41,6 +41,8 @@ class RunConfig:
     targets: SlaTargets
     headroom: float = 1.0
     warmup: int = 5
+    policy: str = "point"          # "point" or "quantile"
+    quantile_level: float = 0.9
 
 
 def _check_warmup(series: IntervalSeries, warmup: int) -> None:
@@ -58,7 +60,11 @@ def _check_warmup(series: IntervalSeries, warmup: int) -> None:
 
 
 def forecast_series_with_counts(
-    series: IntervalSeries, predictor: str, warmup: int
+    series: IntervalSeries,
+    predictor: str,
+    warmup: int,
+    policy: str = "point",
+    quantile_level: float = 0.9,
 ) -> tuple[list[Forecast], int]:
     """Run one predictor over a whole trace; return its forecasts plus its fallback total.
 
@@ -75,6 +81,14 @@ def forecast_series_with_counts(
     ``fallback_count`` attribute, such as constant and oracle, contribute
     zero. This is folded into the same pass rather than recomputed separately
     so that a caller wanting the count never has to forecast a series twice.
+
+    ``policy`` and ``quantile_level`` decide whether ``Forecast.rate_quantiles``
+    gets populated. Quantiles do not depend on headroom (only provisioning
+    does), so, like the point forecast, they belong in this single forecasting
+    pass rather than being recomputed per headroom-sweep point. This is the
+    call that makes H2 honest: a headroom sweep run under policy="quantile"
+    that never called predict_quantiles would silently degrade every row to
+    the point policy.
     """
     _check_warmup(series, warmup)
 
@@ -104,6 +118,11 @@ def forecast_series_with_counts(
         rate = rate_p.predict_next() if i > 0 else series.request_rate[0]
         isl = isl_p.predict_next() if i > 0 else series.isl[0]
         osl = osl_p.predict_next() if i > 0 else series.osl[0]
+
+        rate_quantiles = None
+        if policy == "quantile" and i > 0 and hasattr(rate_p, "predict_quantiles"):
+            rate_quantiles = rate_p.predict_quantiles([quantile_level])
+
         # A predictor that has seen nothing yet can return 0 for isl or osl, which
         # is not a meaningful sequence length. Fall back to the first observation.
         forecasts.append(
@@ -111,6 +130,7 @@ def forecast_series_with_counts(
                 rate=rate,
                 isl=isl if isl > 0 else series.isl[0],
                 osl=osl if osl > 0 else series.osl[0],
+                rate_quantiles=rate_quantiles,
             )
         )
     fallback_count = sum(getattr(pred, "fallback_count", 0) for pred, _ in channels)
@@ -118,7 +138,11 @@ def forecast_series_with_counts(
 
 
 def forecast_series(
-    series: IntervalSeries, predictor: str, warmup: int
+    series: IntervalSeries,
+    predictor: str,
+    warmup: int,
+    policy: str = "point",
+    quantile_level: float = 0.9,
 ) -> list[Forecast]:
     """Run one predictor over a whole trace and return one forecast per interval.
 
@@ -126,7 +150,7 @@ def forecast_series(
     fallback total, kept so existing callers that only want forecasts are
     unaffected by that function's addition.
     """
-    return forecast_series_with_counts(series, predictor, warmup)[0]
+    return forecast_series_with_counts(series, predictor, warmup, policy, quantile_level)[0]
 
 
 def _required_workers(
@@ -161,14 +185,20 @@ def evaluate(
     if len(forecasts) != len(series):
         raise ValueError("forecasts and series must be the same length")
 
-    policy = PointPolicy(config.engine, config.targets, headroom=config.headroom)
+    if config.policy == "quantile":
+        prov_policy = QuantilePolicy(
+            config.engine, config.targets,
+            level=config.quantile_level, headroom=config.headroom,
+        )
+    else:
+        prov_policy = PointPolicy(config.engine, config.targets, headroom=config.headroom)
     sim = Simulator(config.engine, config.targets)
 
     results, forecast_rates, actual_rates = [], [], []
     infeasible = 0
     for i in range(len(series)):
         try:
-            provision = policy.provision(forecasts[i])
+            provision = prov_policy.provision(forecasts[i])
         except ValueError:
             # The forecast's sequence length breaches the SLA on its own: one
             # request's prefill already exceeds the TTFT target, so no worker
@@ -177,7 +207,7 @@ def evaluate(
             # the simulator decide the violation flags from the same arithmetic
             # it applies everywhere else, rather than hand-setting them here.
             provision = Provision(
-                n_prefill=policy.min_workers, n_decode=policy.min_workers
+                n_prefill=prov_policy.min_workers, n_decode=prov_policy.min_workers
             )
             if i >= config.warmup:
                 infeasible += 1
@@ -207,9 +237,10 @@ def evaluate(
 
 def run(series: IntervalSeries, config: RunConfig) -> RunMetrics:
     """Score one predictor on one workload."""
-    return evaluate(
-        series, forecast_series(series, config.predictor, config.warmup), config
+    forecasts = forecast_series(
+        series, config.predictor, config.warmup, config.policy, config.quantile_level
     )
+    return evaluate(series, forecasts, config)
 
 
 def sweep_headroom_with_counts(
@@ -235,7 +266,7 @@ def sweep_headroom_with_counts(
         raise ValueError("grid must not be empty")
 
     forecasts, fallback_count = forecast_series_with_counts(
-        series, config.predictor, config.warmup
+        series, config.predictor, config.warmup, config.policy, config.quantile_level
     )
 
     best: tuple[float, RunMetrics] | None = None

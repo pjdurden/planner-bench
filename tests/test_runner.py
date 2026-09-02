@@ -2,6 +2,7 @@ import pytest
 from planner_bench.engine import EngineProfile
 from planner_bench.policy import SlaTargets
 from planner_bench import runner
+from planner_bench.predictors import BasePredictor
 from planner_bench.runner import (
     RunConfig,
     evaluate,
@@ -128,9 +129,9 @@ def test_sweep_forecasts_once_per_predictor(monkeypatch):
     calls = []
     real = runner.forecast_series_with_counts
 
-    def counting(series, predictor, warmup):
+    def counting(series, predictor, warmup, policy="point", quantile_level=0.9):
         calls.append(predictor)
-        return real(series, predictor, warmup)
+        return real(series, predictor, warmup, policy, quantile_level)
 
     monkeypatch.setattr(runner, "forecast_series_with_counts", counting)
     runner.sweep_headroom(
@@ -303,3 +304,104 @@ def test_infeasible_is_not_the_same_counter_as_under_provisioned():
 def test_a_feasible_run_reports_no_infeasible_intervals():
     assert run(SERIES, _cfg("constant")).intervals_infeasible == 0
     assert run(SERIES, _cfg("oracle")).intervals_infeasible == 0
+
+
+# --- Task 12: quantile policy wiring ---
+#
+# QuantilePolicy itself is unit-tested in test_quantile_policy.py. What has to
+# be proven here, at the runner layer, is that selecting policy="quantile"
+# actually causes predict_quantiles to be called and its output to reach
+# Forecast.rate_quantiles. If it never does, every quantile-policy row would
+# silently degrade to the point policy and H2 would report "no difference"
+# for a reason that has nothing to do with the hypothesis it is meant to test.
+
+
+class _FakeQuantilePredictor(BasePredictor):
+    """Stands in for TimesFM/Chronos: has predict_quantiles, touches no real
+    weights and no network. Its quantiles are deliberately far from its point
+    forecast so a test can tell whether the runner used them."""
+
+    def __init__(self) -> None:
+        super().__init__(minimum_data_points=1)
+
+    def predict_next(self) -> float:
+        return self.get_last_value()
+
+    def predict_quantiles(self, levels: list[float]) -> dict[float, float]:
+        last = self.get_last_value()
+        return {lvl: last + 1000.0 for lvl in levels}
+
+
+def test_quantile_run_populates_rate_quantiles_for_a_predictor_that_supports_it(monkeypatch):
+    monkeypatch.setattr(runner, "get_predictor", lambda name: _FakeQuantilePredictor)
+
+    forecasts, _ = runner.forecast_series_with_counts(
+        SERIES, "fake-quantile", warmup=5, policy="quantile", quantile_level=0.9,
+    )
+    # Interval 0 has no history to condition a prediction on, so it cannot
+    # carry quantiles regardless of policy.
+    assert forecasts[0].rate_quantiles is None
+    scored = forecasts[1:]
+    assert all(f.rate_quantiles is not None for f in scored)
+    assert all(f.rate_quantiles[0.9] == pytest.approx(f.rate + 1000.0) for f in scored)
+
+
+def test_point_policy_run_never_populates_rate_quantiles_even_for_a_capable_predictor(monkeypatch):
+    """policy='point' must not call predict_quantiles at all, capable predictor or not."""
+    monkeypatch.setattr(runner, "get_predictor", lambda name: _FakeQuantilePredictor)
+
+    forecasts = runner.forecast_series(SERIES, "fake-quantile", warmup=5)
+    assert all(f.rate_quantiles is None for f in forecasts)
+
+
+def test_forecast_series_default_policy_matches_pre_quantile_behaviour():
+    """forecast_series with no policy arguments must still return exactly what
+    it returned before quantile wiring existed, since existing callers (run,
+    sweep_headroom's predecessors) rely on that default."""
+    forecasts_with_counts, _ = runner.forecast_series_with_counts(SERIES, "constant", warmup=5)
+    assert forecast_series(SERIES, "constant", warmup=5) == forecasts_with_counts
+
+
+def test_quantile_config_degrades_to_point_policy_for_a_predictor_without_quantiles():
+    """The honest comparison: a predictor that cannot express uncertainty IS
+    the point policy under policy='quantile', not a specially skipped row."""
+    point = run(SERIES, _cfg("constant"))
+    quantile = run(SERIES, RunConfig(
+        predictor="constant", engine=ENGINE, targets=TARGETS,
+        policy="quantile", quantile_level=0.9,
+    ))
+    assert point.to_dict() == quantile.to_dict()
+
+
+def test_quantile_config_provisions_more_when_the_predictors_quantile_is_wider(monkeypatch):
+    """End-to-end proof that a populated quantile actually reaches provisioning,
+    not just the Forecast object: the fake predictor's 0.9 quantile is 1000
+    rps above its point forecast, so the quantile-policy run must need at
+    least as many GPU-hours as the point-policy run on the same predictor."""
+    monkeypatch.setattr(runner, "get_predictor", lambda name: _FakeQuantilePredictor)
+
+    point = run(SERIES, RunConfig(
+        predictor="fake-quantile", engine=ENGINE, targets=TARGETS, policy="point",
+    ))
+    quantile = run(SERIES, RunConfig(
+        predictor="fake-quantile", engine=ENGINE, targets=TARGETS,
+        policy="quantile", quantile_level=0.9,
+    ))
+    assert quantile.gpu_hours > point.gpu_hours
+
+
+def test_sweep_headroom_with_counts_forwards_policy_and_quantile_level(monkeypatch):
+    """The headroom sweep must not silently drop back to the point policy."""
+    monkeypatch.setattr(runner, "get_predictor", lambda name: _FakeQuantilePredictor)
+
+    cfg = RunConfig(
+        predictor="fake-quantile", engine=ENGINE, targets=TARGETS,
+        policy="quantile", quantile_level=0.9,
+    )
+    _, metrics, _ = runner.sweep_headroom_with_counts(
+        SERIES, cfg, target_violation_rate=0.01, grid=[1.0],
+    )
+    point_metrics = run(SERIES, RunConfig(
+        predictor="fake-quantile", engine=ENGINE, targets=TARGETS, policy="point",
+    ))
+    assert metrics.gpu_hours > point_metrics.gpu_hours

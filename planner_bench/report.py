@@ -58,6 +58,8 @@ def build_scoreboard(
     target_violation_rate: float,
     grid: list[float],
     max_intervals: int = DEFAULT_MAX_INTERVALS,
+    policy: str = "point",
+    quantile_level: float = 0.9,
 ) -> dict:
     scored = _bounded(series, max_intervals)
 
@@ -65,7 +67,10 @@ def build_scoreboard(
     for name in predictors:
         headroom, metrics, fallback_count = sweep_headroom_with_counts(
             scored,
-            RunConfig(predictor=name, engine=engine, targets=targets),
+            RunConfig(
+                predictor=name, engine=engine, targets=targets,
+                policy=policy, quantile_level=quantile_level,
+            ),
             target_violation_rate=target_violation_rate,
             grid=grid,
         )
@@ -88,6 +93,7 @@ def build_scoreboard(
 
     return {
         "workload": series.name,
+        "policy": policy,
         "interval_s": series.interval_s,
         "n_intervals_total": len(series),
         "n_intervals_scored": len(scored),
@@ -105,6 +111,8 @@ def render_markdown(scoreboard: dict) -> str:
     )
     lines = [
         f"## {scoreboard['workload']}",
+        "",
+        f"Policy: {scoreboard['policy']}.",
         "",
         f"SLA: TTFT {scoreboard['sla']['ttft_s']}s, ITL {scoreboard['sla']['itl_s']}s. "
         f"Target violation rate: {scoreboard['target_violation_rate']:.1%}.",

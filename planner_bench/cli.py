@@ -39,6 +39,8 @@ def main(argv: list[str] | None = None) -> int:
             "synthetic trace, which is only 40 intervals."
         ),
     )
+    ap.add_argument("--policy", choices=["point", "quantile"], default="point")
+    ap.add_argument("--quantile-level", type=float, default=0.9)
     args = ap.parse_args(argv)
 
     if args.list_predictors:
@@ -60,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
         target_violation_rate=args.target_violation_rate,
         grid=args.grid,
         max_intervals=args.max_intervals,
+        policy=args.policy,
+        quantile_level=args.quantile_level,
     )
     args.out.with_suffix(".json").write_text(json.dumps(board, indent=2, sort_keys=True))
     md = render_markdown(board)
