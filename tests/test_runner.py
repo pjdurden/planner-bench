@@ -662,3 +662,16 @@ def test_run_multivariate_matches_forecast_then_evaluate(monkeypatch):
     cfg = RunConfig(predictor="constant", engine=ENGINE, targets=TARGETS, multivariate=True)
     forecasts, _ = runner.forecast_multivariate_with_counts(SERIES, cfg.warmup)
     assert evaluate(SERIES, forecasts, cfg).to_dict() == run(SERIES, cfg).to_dict()
+
+
+@pytest.mark.parametrize("name", ["constant", "kalman", "arima"])
+def test_forecasts_do_not_depend_on_the_current_or_later_intervals(name):
+    """Leak check: rewrite the trace from interval k on, forecasts through k hold."""
+    pytest.importorskip({"kalman": "filterpy", "arima": "pmdarima"}.get(name, "numpy"))
+    k = 12
+    rate = [10.0 + (i * 7) % 5 for i in range(20)]
+    isl = [500.0 + 10 * ((i * 3) % 7) for i in range(20)]
+    osl = [200.0 + 5 * ((i * 5) % 6) for i in range(20)]
+    a = IntervalSeries("a", 180.0, rate, isl, osl)
+    b = IntervalSeries("b", 180.0, *(v[:k] + [x * 9 for x in v[k:]] for v in (rate, isl, osl)))
+    assert forecast_series(a, name, 5)[:k + 1] == forecast_series(b, name, 5)[:k + 1]

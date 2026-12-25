@@ -113,8 +113,8 @@ Needing no safety margin is precisely the value of foresight.
 | `arima` | 501.95 | 0.24% | yes | 9.00 |
 | `prophet` | 1253.95 | 2.35% | **no** | 12.00 |
 
-**H1 does not hold.** The cheapest predictor meeting the target is `constant`, plain
-last-value. `timesfm` is within roughly 1% of it, which on a single 400-interval window
+**H1 does not hold on this window.** The cheapest predictor meeting the target on this
+grid is `constant`, plain last-value. `timesfm` is within roughly 1% of it, which on a single 400-interval window
 with no repetition (and on the same coarse headroom grid as the bracketing figures
 above) is a tie at this resolution, not a win for either. `prophet` never reached the
 target anywhere on the grid, so its GPU-hours are not comparable to the rows above it;
@@ -158,8 +158,60 @@ hypothesis proposes.
 | `timesfm` multivariate | 176.15 | 0.49% |
 | `timesfm` univariate | 176.85 | 0.49% |
 
-**H3 does not hold.** A 0.4% difference on one window with no repetition is noise, not
-evidence that joint forecasting helps or hurts.
+**H3 is not supported here.** A 0.4% difference on one window with no repetition is noise,
+not evidence that joint forecasting helps or hurts. The gap depends on the headroom grid: see
+"A finer grid, other windows and other engine profiles" below.
+
+### A finer grid, other windows and other engine profiles
+
+Three checks on the tables above. None covers `arima`, which is too slow to repeat.
+
+**Grid step.** The same window and forecasts, with headroom stepped by 0.05:
+
+| predictor | policy | GPU-hours, published grid | GPU-hours, 0.05 step | headroom | violating intervals |
+|---|---|---|---|---|---|
+| `oracle` | point | 73.85 | 73.85 | 1.00 | 0 |
+| `chronos` | quantile | 179.25 | 142.70 | 1.55 | 2 |
+| `timesfm` multivariate | point | 176.15 | 144.55 | 2.40 | 3 |
+| mean of last 3 | point | not run | 147.10 | 2.40 | 4 |
+| `constant` | point | 175.00 | 160.30 | 2.70 | 4 |
+| `timesfm` | point | 176.85 | 161.60 | 2.70 | 3 |
+| `timesfm` | quantile | 221.80 | 186.65 | 2.45 | 2 |
+| `chronos` | point | 264.05 | 224.50 | 4.20 | 4 |
+| `kalman` | point | 370.30 | 300.15 | 4.00 | 8 |
+
+On the published grid `constant` is the cheapest non-oracle row. At the finer step two model
+rows pass it: `chronos` with quantiles by 11% and multivariate `timesfm` by 10%. The 0.4% gap
+in the H3 table becomes 11% (144.55 against 161.60). So "ties" in the tables above partly
+reflect rows landing on the same grid point. Both rows are only 2 to 3% below a three-interval
+mean, on one window and 2 to 4 violating intervals, so this is not evidence for H1, H2 or H3
+either. H2 still splits by model (`chronos` helped, `timesfm` hurt).
+
+**Window.** `python scripts_sensitivity.py` repeats the 0.05 sweep for the free predictors on
+15 windows (`results/sensitivity.json`). In 5 of them `constant` already equals the oracle, so
+no forecaster can win. In the other 10, `constant` is cheapest in 5, the maximum of the last
+three intervals in 3, and their mean in 2. "Last-value is the cheapest" is a result about the
+published window and grid, not about the trace.
+
+**Engine profile and target.** `python scripts_profile_sensitivity.py` replays the saved
+forecasts for the published window under other placeholder engine numbers and other violation
+targets, again at a 0.05 step (`results/profile_sensitivity.json`):
+
+| change | cheapest | then | `constant` ranks |
+|---|---|---|---|
+| none | `chronos` P90 142.7 | `timesfm` multivariate 144.6 | 4th |
+| prefill 10k tokens/s | `timesfm` P90 306.4 | `constant` 341.4 | 2nd |
+| prefill 40k tokens/s | `timesfm` P90 90.8 | `chronos` P90 106.8 | 5th |
+| decode iteration 20 ms | `timesfm` P90 323.2 | mean of last 3 434.1 | 5th |
+| batch slowdown 0.05 | `timesfm` P90 310.2 | mean of last 3 443.3 | 6th |
+| target 0.5% | `timesfm` multivariate 144.6 | `timesfm` 161.6 | 3rd |
+| target 2% | `timesfm` multivariate 92.3 | `timesfm` P90 93.2 | 3rd |
+| target 5% | `timesfm` 81.8 | `constant` 81.9 | 2nd |
+
+`timesfm` with quantiles is sixth of eight under the published profile and first under all four
+other profiles. The H2 result therefore depends on engine numbers that this repository does not
+claim are calibrated. Calibrating the profile matters more than adding predictors. `kalman`
+is in the last two places in every case.
 
 ### The trace's quiet opening window
 
@@ -233,7 +285,8 @@ Written now, not added later under review pressure.
 - **The simulator is analytic, not an engine simulator.** It is a closed-form capacity
   model (M/M/1 prefill queueing, a fixed-point decode batch solve), not a trace-driven
   simulation of a real serving engine's scheduler. Only relative comparisons under the
-  same engine profile are meaningful; no absolute GPU-hours number here should be read as
+  same engine profile are meaningful, and the ranking itself changes with the profile (see
+  "A finer grid, other windows and other engine profiles"); no absolute GPU-hours number here should be read as
   what a real deployment would spend.
 - **Violation is decided per interval and weighted by requests, not per request.** An
   interval's TTFT and ITL are computed from aggregate per-interval quantities (mean ISL,
@@ -286,16 +339,13 @@ Written now, not added later under review pressure.
 - **Headroom is swept on a coarse grid.** The grid `[1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 9.0,
   12.0]` has adjacent ratios up to 1.8x. Every non-oracle row above is reported at the
   cheapest grid point that meets the target, which is an upper bound on the cost at that
-  row's true minimum feasible headroom, not the true minimum itself: swept at 0.25
-  increments instead, `constant`'s true minimum feasible headroom on this window turned
-  out to be in (2.50, 2.75], costing 162.90 GPU-hours, not the 175.00 reported at the
-  grid's h=3.0. Every reported ratio between two swept rows (the oracle-versus-`constant`
-  percentage, `arima`'s multiple of `constant`, the H2 point-versus-quantile percentages)
-  is therefore upper-biased by the same mechanism and is stated above as a range or a
-  rough figure rather than a precise multiplier. A finer grid would move the magnitudes
-  in this README without changing the ordering of any row or any of the three hypothesis
-  verdicts; it was not run for this pass, since a full finer sweep costs roughly fifty
-  minutes dominated by `arima` and the finding here is about precision, not direction.
+  row's true minimum feasible headroom, not the true minimum itself. Every reported ratio
+  between two swept rows is therefore a rough figure. A 0.05 step changes the
+  ordering: `chronos` with quantiles and multivariate `timesfm` become cheaper than `constant`. See "A finer grid,
+  other windows and other engine profiles" above.
+- **The violation target rests on a handful of intervals.** Of 395 scored intervals, the
+  matched rows violate in 2 to 8. The busiest interval alone holds 0.9% of all requests, so
+  a single miss there nearly uses up the 1% target.
 - **Our ARIMA is not Dynamo's ARIMA.** Ours refits `pmdarima.auto_arima` from scratch on
   every call; Dynamo's upstream implementation fits once and updates incrementally, and has
   a `log1p` fallback path ours does not. An audit comparing the two measured ours as

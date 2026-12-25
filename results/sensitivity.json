@@ -1,0 +1,458 @@
+{
+  "n_intervals": 400,
+  "rate_scale": 20.0,
+  "target": 0.01,
+  "step": 0.05,
+  "windows": {
+    "4550": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 73.85,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 2.7,
+        "gpu_hours": 160.3,
+        "violation_rate": 0.0074,
+        "violating_intervals": 4,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 2.4,
+        "gpu_hours": 147.05,
+        "violation_rate": 0.008,
+        "violating_intervals": 4,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 2.25,
+        "gpu_hours": 153.3,
+        "violation_rate": 0.0028,
+        "violating_intervals": 2,
+        "matched_target": true
+      }
+    },
+    "1000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      }
+    },
+    "3000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      }
+    },
+    "6000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 40.05,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 2.6,
+        "gpu_hours": 48.25,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 2.2,
+        "gpu_hours": 46.05,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 1.75,
+        "gpu_hours": 45.6,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      }
+    },
+    "8000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 41.55,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 3.6,
+        "gpu_hours": 62.25,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 2.1,
+        "gpu_hours": 48.0,
+        "violation_rate": 0.0056,
+        "violating_intervals": 1,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 1.35,
+        "gpu_hours": 45.2,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      }
+    },
+    "10000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 55.85,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 3.4,
+        "gpu_hours": 123.0,
+        "violation_rate": 0.0073,
+        "violating_intervals": 3,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 6.85,
+        "gpu_hours": 224.75,
+        "violation_rate": 0.0045,
+        "violating_intervals": 1,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 3.4,
+        "gpu_hours": 143.65,
+        "violation_rate": 0.0045,
+        "violating_intervals": 1,
+        "matched_target": true
+      }
+    },
+    "12000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      }
+    },
+    "14000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 39.7,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 7.75,
+        "gpu_hours": 76.85,
+        "violation_rate": 0.0081,
+        "violating_intervals": 1,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 9.85,
+        "gpu_hours": 93.55,
+        "violation_rate": 0.0078,
+        "violating_intervals": 1,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 7.1,
+        "gpu_hours": 96.45,
+        "violation_rate": 0.0078,
+        "violating_intervals": 1,
+        "matched_target": true
+      }
+    },
+    "16000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 41.7,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 17.4,
+        "gpu_hours": 211.8,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 13.05,
+        "gpu_hours": 169.15,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 8.7,
+        "gpu_hours": 146.7,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      }
+    },
+    "18000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 1.0,
+        "gpu_hours": 39.6,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      }
+    },
+    "20000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 41.25,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 2.7,
+        "gpu_hours": 49.25,
+        "violation_rate": 0.0024,
+        "violating_intervals": 1,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 7.15,
+        "gpu_hours": 77.85,
+        "violation_rate": 0.0024,
+        "violating_intervals": 1,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 2.7,
+        "gpu_hours": 54.95,
+        "violation_rate": 0.0024,
+        "violating_intervals": 1,
+        "matched_target": true
+      }
+    },
+    "22000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 40.75,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 3.05,
+        "gpu_hours": 52.2,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 4.1,
+        "gpu_hours": 60.3,
+        "violation_rate": 0.0056,
+        "violating_intervals": 1,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 3.05,
+        "gpu_hours": 60.15,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      }
+    },
+    "24000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 39.95,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 4.65,
+        "gpu_hours": 46.75,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 3.65,
+        "gpu_hours": 44.85,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 3.2,
+        "gpu_hours": 46.85,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      }
+    },
+    "26000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 1.0,
+        "gpu_hours": 39.5,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 1.0,
+        "gpu_hours": 39.55,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 1.0,
+        "gpu_hours": 40.05,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      }
+    },
+    "28000": {
+      "oracle": {
+        "headroom": 1.0,
+        "gpu_hours": 39.6,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "constant": {
+        "headroom": 1.2,
+        "gpu_hours": 39.7,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "mean3": {
+        "headroom": 2.85,
+        "gpu_hours": 45.3,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      },
+      "max3": {
+        "headroom": 1.2,
+        "gpu_hours": 43.05,
+        "violation_rate": 0.0,
+        "violating_intervals": 0,
+        "matched_target": true
+      }
+    }
+  }
+}
