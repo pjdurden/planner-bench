@@ -193,6 +193,11 @@ no forecaster can win. In the other 10, `constant` is cheapest in 5, the maximum
 three intervals in 3, and their mean in 2. "Last-value is the cheapest" is a result about the
 published window and grid, not about the trace.
 
+`chronos` was also run on two of those windows, and `constant` was cheaper than both of its
+policies there: 123.0 against 142.3 (point) and 138.2 (P90) at start 10000, and 211.8 against
+308.1 (P90) at start 16000, where the point policy missed the target up to headroom 20.95. Its
+lead on the published window does not carry over to them.
+
 **Engine profile and target.** `python scripts_profile_sensitivity.py` replays the saved
 forecasts for the published window under other placeholder engine numbers and other violation
 targets, again at a 0.05 step (`results/profile_sensitivity.json`):
