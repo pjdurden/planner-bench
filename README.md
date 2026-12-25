@@ -110,7 +110,7 @@ Needing no safety margin is precisely the value of foresight.
 | `timesfm` | 176.85 | 0.49% | yes | 3.00 |
 | `chronos` | 264.05 | 0.27% | yes | 5.00 |
 | `kalman` | 370.30 | 0.93% | yes | 5.00 |
-| `arima` | 501.95 | 0.24% | yes | 9.00 |
+| `arima` (see below) | 501.95 | 0.24% | yes | 9.00 |
 | `prophet` | 1253.95 | 2.35% | **no** | 12.00 |
 
 **H1 does not hold on this window.** The cheapest predictor meeting the target on this
@@ -120,17 +120,19 @@ above) is a tie at this resolution, not a win for either. `prophet` never reache
 target anywhere on the grid, so its GPU-hours are not comparable to the rows above it;
 it is included for completeness, not as a competitive result.
 
-The practically strongest finding here is about the incumbent, not about the hypothesis:
-`arima` is Dynamo's shipped default (`load_predictor = "arima"`), and it costs roughly 2
-to 3x the GPU-hours of `constant` while meeting the same target, and took 2382.5 seconds
-of forecasting compute against `constant`'s 0.0 seconds, both measured on this run while
-the machine was concurrently cloning and reading the SageServe repository for the
-calibration research recorded in `docs/CALIBRATION.md` (not otherwise idle); that
-background load affects both numbers identically, so the 2382.5s versus 0.0s gap itself
-is unaffected. It is beaten on both axes by doing nothing. Part of why: as the
-Known limitations section below records, our ARIMA frequently selects order `(0, 1, 0)`,
-a pure random walk, on this trace, so much of the time it is already close to `constant`
-in what it predicts, at far higher compute cost.
+**The `arima` row did not reproduce.** A full re-run on another machine, with the locked
+library versions, met the target at headroom 3.00 with 180.30 GPU-hours, not at 9.00 with
+501.95. That is level with `constant`, so the earlier claim that Dynamo's default costs 2 to 3x
+last-value is withdrawn. At a 0.05 grid step the re-run costs 140.15, the cheapest non-oracle
+row. The request-rate forecasts match the published run (MAE 11.3003 in both), so the
+difference is in the sequence-length forecasts. `auto_arima` is numerically unstable on those:
+scaling the history by random factors within 1e-9 of 1 moved the ISL or OSL forecast by more
+than 1% in 6 of the 40 busiest intervals, in one case from 8.0 to 23.2 tokens. Which intervals
+differed in the published run is unknown, because its forecasts were not saved. Treat any single
+`arima` figure here as one draw.
+
+`arima` does cost far more to run: 2382.5 seconds of forecasting in the published run, against
+0.0 for `constant`.
 
 ### H2: quantile versus point provisioning
 
@@ -164,13 +166,14 @@ not evidence that joint forecasting helps or hurts. The gap depends on the headr
 
 ### A finer grid, other windows and other engine profiles
 
-Three checks on the tables above. None covers `arima`, which is too slow to repeat.
+Three checks on the tables above. `arima` here is the re-run, not the published run.
 
 **Grid step.** The same window and forecasts, with headroom stepped by 0.05:
 
 | predictor | policy | GPU-hours, published grid | GPU-hours, 0.05 step | headroom | violating intervals |
 |---|---|---|---|---|---|
 | `oracle` | point | 73.85 | 73.85 | 1.00 | 0 |
+| `arima` (re-run) | point | 180.30 | 140.15 | 2.25 | 3 |
 | `chronos` | quantile | 179.25 | 142.70 | 1.55 | 2 |
 | `timesfm` multivariate | point | 176.15 | 144.55 | 2.40 | 3 |
 | mean of last 3 | point | not run | 147.10 | 2.40 | 4 |
@@ -180,10 +183,10 @@ Three checks on the tables above. None covers `arima`, which is too slow to repe
 | `chronos` | point | 264.05 | 224.50 | 4.20 | 4 |
 | `kalman` | point | 370.30 | 300.15 | 4.00 | 8 |
 
-On the published grid `constant` is the cheapest non-oracle row. At the finer step two model
-rows pass it: `chronos` with quantiles by 11% and multivariate `timesfm` by 10%. The 0.4% gap
+On the published grid `constant` is the cheapest non-oracle row. At the finer step three model
+rows pass it: `arima` by 13%, `chronos` with quantiles by 11% and multivariate `timesfm` by 10%. The 0.4% gap
 in the H3 table becomes 11% (144.55 against 161.60). So "ties" in the tables above partly
-reflect rows landing on the same grid point. Both rows are only 2 to 3% below a three-interval
+reflect rows landing on the same grid point. All three are only 2 to 5% below a three-interval
 mean, on one window and 2 to 4 violating intervals, so this is not evidence for H1, H2 or H3
 either. H2 still splits by model (`chronos` helped, `timesfm` hurt).
 
@@ -204,17 +207,17 @@ targets, again at a 0.05 step (`results/profile_sensitivity.json`):
 
 | change | cheapest | then | `constant` ranks |
 |---|---|---|---|
-| none | `chronos` P90 142.7 | `timesfm` multivariate 144.6 | 4th |
+| none | `arima` 140.2 | `chronos` P90 142.7 | 5th |
 | prefill 10k tokens/s | `timesfm` P90 306.4 | `constant` 341.4 | 2nd |
-| prefill 40k tokens/s | `timesfm` P90 90.8 | `chronos` P90 106.8 | 5th |
+| prefill 40k tokens/s | `timesfm` P90 90.8 | `chronos` P90 106.8 | 6th |
 | decode iteration 20 ms | `timesfm` P90 323.2 | mean of last 3 434.1 | 5th |
 | batch slowdown 0.05 | `timesfm` P90 310.2 | mean of last 3 443.3 | 6th |
-| target 0.5% | `timesfm` multivariate 144.6 | `timesfm` 161.6 | 3rd |
+| target 0.5% | `arima` 140.2 | `timesfm` multivariate 144.6 | 4th |
 | target 2% | `timesfm` multivariate 92.3 | `timesfm` P90 93.2 | 3rd |
 | target 5% | `timesfm` 81.8 | `constant` 81.9 | 2nd |
 
-`timesfm` with quantiles is sixth of eight under the published profile and first under all four
-other profiles. The H2 result therefore depends on engine numbers that this repository does not
+`timesfm` with quantiles is seventh of nine under the published profile and first under all four
+other profiles. `arima` goes from first to second last when decode is slower. The H2 result therefore depends on engine numbers that this repository does not
 claim are calibrated. Calibrating the profile matters more than adding predictors. `kalman`
 is in the last two places in every case.
 
@@ -346,7 +349,8 @@ Written now, not added later under review pressure.
   cheapest grid point that meets the target, which is an upper bound on the cost at that
   row's true minimum feasible headroom, not the true minimum itself. Every reported ratio
   between two swept rows is therefore a rough figure. A 0.05 step changes the
-  ordering: `chronos` with quantiles and multivariate `timesfm` become cheaper than `constant`. See "A finer grid,
+  ordering: `arima` (re-run), `chronos` with quantiles and multivariate `timesfm` become
+  cheaper than `constant`. See "A finer grid,
   other windows and other engine profiles" above.
 - **The violation target rests on a handful of intervals.** Of 395 scored intervals, the
   matched rows violate in 2 to 8. The busiest interval alone holds 0.9% of all requests, so

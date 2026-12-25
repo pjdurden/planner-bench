@@ -1,7 +1,7 @@
 """Re-rank the published window under other engine profiles and targets.
 
 Replays saved forecasts (results/forecasts_w4550_n400_x20.json), so no model is
-run. arima is absent: its forecasts were too slow to regenerate.
+run.
 
     python scripts_profile_sensitivity.py    # writes results/profile_sensitivity.json
 """
